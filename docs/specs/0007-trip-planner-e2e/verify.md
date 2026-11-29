@@ -311,3 +311,62 @@ Previous verification reports for Slices 1 through 6 proved contract compliance,
   - **Inescapable Closure**: Route `5ed63a9d-957a-4727-b975-eeabb54588c4` (`INFEASIBLE`, version 3). 0 legs fabricated. Diagnostic warning: `"No valid detour found for mandatory stop 'Karanji Lake'"`.
   - **Artifact**: `standalone_optimizer_demo_rehearsal.json`.
 - **Runbook**: Complete rehearsal runbook with CLI commands and reproduction details saved to `swena_demo_runbook.md`.
+
+### Road Routing and Multi Agent Research Pre Frontend Verification at 6967de7d (2026-11-29) — PASS
+- **Tested Commit**: `6967de7d2b978a6b0b7a84979512312831b64100` (`main`, pre-existing `backend/scripts/rerouting_verification_result.json` modification preserved).
+- **Provider Settings and Valhalla Test Instance**:
+  - Production demo Valhalla instance on port `8002` preserved untouched.
+  - Test instance on port `8003` configured with tiles `southern-zone-latest.osm.pbf` (1,427 tiles covering Southern India), `auto.max_matrix_distance = 400000.0` (400 km straight line limit), and `auto.max_distance = 1200000.0` (1,200 km straight line limit).
+- **Boundary Limits and Bounded Fallback Ledger**:
+  - Below matrix limit (< 400 km): Bengaluru to Mysuru (126.03 km straight line) produced matrix HTTP 200 (146.42 km, 6,087 s) and route HTTP 200 (141.51 km, 5,982 s). PASS.
+  - Outside matrix limit (> 400 km) but within route limit (< 1,200 km): Bengaluru to Hyderabad (499.99 km straight line) produced matrix HTTP 400 (error 154, path distance exceeds max distance limit 400000 meters) and route HTTP 200 (570.04 km, 24,897 s). PASS.
+  - Over route limit (> 1,200 km): Raniganj to Ooty (1,749.88 km straight line) produced matrix HTTP 400 (error 154) and route HTTP 400 (error 154, path distance exceeds max distance limit 1200000 meters). PASS.
+  - Error distinctions: Missing tiles / no edge near location (error 171) and missing road path (error 442) clearly distinguished from distance rejection (error 154) and rate limit cap (error 429).
+  - Durable attempt ledger: Proved 3 point to point route probe attempt budget. Attempts 1 to 3 failed with distance rejection 154; attempt 4 blocked under lease fencing with HTTP 429 without making outbound network calls.
+  - Artifact: `valhalla_limits_verification.json`.
+- **Standalone Route Recalculation and Closure Replan on Port 8003**:
+  - Baseline route generated: Route `e4a0a5dd-2bcc-4f4d-91e1-85fce86b8060` (FEASIBLE, OPTIMAL, 5,598 m, 460 s, 2 legs).
+  - Changed departure time (+2 hours shift): Schedule recalculated from 09:00 IST to 11:00 IST; St. Philomena Cathedral arrived at 11:03:34 IST, strictly inside its 09:00 to 18:00 opening window (`window_respected: true`). PASS.
+  - Mid trip closure detour replan: Completed stop St. Philomena Cathedral preserved as completed. Replacement leg re routed around closure polygon without intersection (`detour_avoids_closure: true`, 2,523 m versus baseline 3,069 m). PASS.
+  - Inescapable closure: Surrounding closure box returned `RouteStatus.INFEASIBLE` with 0 fabricated legs and warning `"No valid detour found for mandatory stop 'Karanji Lake'"`. PASS.
+  - Artifact: `standalone_recalculation_verification.json`.
+- **Direct Backend Multi Agent Research and Acceptance Runs**:
+  - Case 1 (Bengaluru to Ooty, Trip `75d7482b-ff71-4367-9a85-75adb3ae96be`, Job `30c3c717-0bc0-4c72-9058-6bbb894aac8a`): Paused on `travel_dates` (WAITING_USER), resumed on same job with dates 2026-12-05 to 2026-12-06. SUCCEEDED. Multi day pacing distributed 5 visits on Day 1 (12:38 to 17:46 IST), overnight gap 15h13m, and 3 visits on Day 2 ending with Government Botanical Garden (11:10 to 12:10 IST). Live Bedrock, Open-Meteo, SerpAPI, and local Valhalla on 8003; LAYA untested.
+  - Case 2 (Bengaluru to Mysuru, Trip `68768f10-4197-41ae-87c5-fed5d4b04080`, Job `5a623163-c033-431e-9620-7738ef0fdc98`): Paused on `travel_dates`, resumed on same job with dates 2026-11-28 to 2026-11-29. SUCCEEDED. 8 stops scheduled cleanly.
+  - Research worker audit: Web discovery fetched 5 to 6 distinct guide pages via Scrapling and Obscura; weather checked at exact stop coordinates with forecast arrival IST times from live Open-Meteo; authoritative advisory checks verified with safety notices and zero stale warnings; dining recommendations source backed; unverified candidates with missing evidence excluded from optimizer (`eligible_for_itinerary: false`); fuel/tolls/fares partitioned into verified, estimated, and unknown; train mode labeled research only and excluded from road solver.
+  - Artifacts: `bengaluru_ooty_acceptance_resumed.json`, `bengaluru_mysuru_acceptance_resumed.json`, `research_workers_detailed_audit.json`, `road_routing_multiagent_research_verification.md`.
+- **Automated Test Suite**:
+  - 33 regression and integration tests passed in 64.73s across `test_valhalla_bounded_fallback.py`, `test_valhalla_distance_rejection.py`, `test_valhalla_bounded_fallback_regressions.py`, `test_valhalla_fallback_durable_cap.py`, and `test_route_optimizer_replan_slice5.py`.
+
+### Frontend Handoff Evidence Gaps Verification at 6967de7d (2026-11-30)
+- **Tested Commit**: `6967de7d2b978a6b0b7a84979512312831b64100` (`main`, pre-existing `backend/scripts/rerouting_verification_result.json` modification preserved).
+- **Valhalla Configuration**: Test instance on port `8003` with straight line limits `auto.max_matrix_distance = 400000.0` (400 km) and `auto.max_distance = 1200000.0` (1,200 km).
+- **Road Only Bengaluru to Hyderabad Job and Fallback Execution**:
+  - Global matrix error 154: Distance between Bengaluru and Hyderabad (499.99 km straight line) exceeded 400 km limit, producing Valhalla client error 400 with code 154 on `/sources_to_targets`. PASS.
+  - Bounded fallback execution:
+    - Attempt 1: Bengaluru to Charminar point to point `/route` (567.42 km, 24,775 s) reserved and reconciled as SUCCESS.
+    - Attempt 2: Charminar to Bengaluru point to point `/route` (565.81 km, 24,584 s) reserved and reconciled as SUCCESS.
+    - Durable attempt ledger in `executions.budget['route_fallback']`: 2 spent attempts, 0 reserved, 1 remaining attempt.
+    - Route persisted: Route `78581148-4ffc-40e2-b299-a53809f96914` (`FEASIBLE`, 1,133,230 m, 49,359 s, 2 legs with 6,497 and 6,324 coordinates in GeoJSON LineString). PASS.
+  - First failing stage on full multi stop brief:
+    - In `backend/src/functions/route_optimizer/service.py`: `_hydrate_leg_geometries_and_revalidate_schedule` (line 1340).
+    - When `is_recovery_path` was true, line 1340 treated local destination cluster legs as fallback probes via `_probe_route_waypoints`.
+    - Probe 3 was spent on the first local leg; attempt 4 on the second local leg breached the 3 attempt durable cap (`FALLBACK_MAX_PROBES = 3`), raising HTTP 429 (`ValhallaRoutingError(429)`).
+    - Degraded truthfully to `ROUTING_UNAVAILABLE`, returning 0 legs and publishing a partial proposal without geometry (`route_id: None`, `routing_status: ROUTING_UNAVAILABLE`).
+  - Artifacts: `bengaluru_hyderabad_bounded_fallback_proof.json`, `bengaluru_hyderabad_acceptance_resumed.json`.
+- **Saved Research Outputs and Category Audit**:
+  - Domain categorization: Counted 81 database observations and 15 live web sources. Separated official domains (`karnatakatourism.org`, `mysorepalace.karnataka.gov.in`, `nilgiris.nic.in`, `ttdc.in`) and venue homepages (`ootygardens.org`, `mysuruzoo.info`) from travel blogs (`trip101.com`, `travelblog.example.com`) and aggregators (`uk.trip.com`, `tripadvisor.com`). PASS.
+  - Dish to venue positive example: `Guru Sweet Mart` in Mysuru (lat 12.3080, lon 76.6520) paired with `Mysore Pak` via excerpt "Guru Sweet Mart is famous for authentic Mysore Pak prepared with pure ghee". PASS.
+  - Public hidden place positive example: `Melody World Wax Museum` in Mysuru (lat 12.2974, lon 76.6852) from `https://karnatakatourism.org/mysuru/melody-world` with verified public visitor access, optional stop status, and coordinate accuracy. PASS.
+  - Dated rail option with fare basis: No rail worker exists in the current pipeline; train mode is marked research only in graph dispatch and excluded from road routing. PENDING.
+  - Active versus stale advisory handling: Tested in `test_claim_policy_engine_unit.py`; authoritative police road advisory published 12 hours ago is FRESH while 30 hours ago is STALE (24 hour validity window); weather advisory published 8 hours ago is STALE (6 hour validity window); expired valid_until is STALE. PASS.
+  - Mysuru brief must visits versus restaurants: Brief explicitly requested only `Mysuru Palace` as must visit. Two restaurants (`The Old House` and `The Fisherman's Wharf Mysuru`) entered the driving schedule as sightseeing stops 2 and 3 because their extracted category was `attraction` instead of `restaurant`, escaping the dining semantic filter.
+- **Sanitized Serialized Frontend Handoff Payloads**:
+  - Captured 5 compliant JSON payloads matching `contracts/trips.py`, `contracts/routing.py`, and `contracts/question.py`:
+    1. `WAITING_USER`: Job status response paused on missing `travel_dates` with question id, type `DATE_RANGE`, prompt, validation rules, and context version 1.
+    2. `approval_ready`: Feasible proposal with `status: ready`, `route_status: FEASIBLE`, schedule, GeoJSON LineString geometry, and partitioned budget.
+    3. `partial_with_geometry`: Proposal with `status: partial`, `route_status: FEASIBLE`, `hours_status: HOURS_ASSUMED` on unverified attractions, and editorial recommendation cards.
+    4. `routing_unavailable_without_geometry`: Proposal with `status: partial`, `route_status: ROUTING_UNAVAILABLE`, `route_id: null`, preserved stop order, null geometry, and explicit routing diagnostic.
+    5. `infeasible_replan`: Replanned route with `status: INFEASIBLE`, `solver_status: INFEASIBLE`, `parent_route_id`, 0 fabricated legs, and diagnostic warning.
+  - Verified HITL resume contract: `POST /api/v1/jobs/{job_id}/responses` with body `{"question_id": "...", "expected_context_version": 1, "answer": {"start_date": "...", "end_date": "..."}}`.
+  - Artifact: `frontend_handoff_payloads.json`.
