@@ -15,6 +15,6 @@ Major: None
 Minor: None
 
 ## Verification Run
-1. `pytest`: 45 passed in 128.73s across `test_durable_progress_streaming.py`, `test_hitl_pipeline.py`, `test_parallel_research_coordination.py`, `test_valhalla_fallback_durable_cap.py`, and `test_event_triggered_replanning.py` (including early progress streaming, stale/duplicate approval, and in-flight duplicate + dead-worker lease recovery regressions).
+1. `pytest`: 47 passed in 127.95s across `test_fixture_search_adapter_scoping.py`, `test_durable_progress_streaming.py`, `test_hitl_pipeline.py`, `test_parallel_research_coordination.py`, `test_valhalla_fallback_durable_cap.py`, and `test_event_triggered_replanning.py`.
 2. `ruff check` and `mypy`: 0 issues across all touched files.
 3. Combined direct Python trace (`backend/scripts/run_combined_pipeline_trace.py`): passed end to end with live Valhalla (`https://valhalla1.openstreetmap.de`), verifying planning HITL, parallel research, routed itinerary, controlled closure injection, streamed progress, detour proposal, traveler approval, versioned route activation, and inescapable closure fail closed handling.

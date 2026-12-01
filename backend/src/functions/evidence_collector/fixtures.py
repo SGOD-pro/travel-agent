@@ -148,8 +148,38 @@ class FixtureSearchAdapter:
         extra_params: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> list[RawObservation]:
-        """Returns canned fixture observations matching query keywords or first default items."""
+        """Returns canned fixture observations scoped by query purpose/destination when tagged."""
         self.call_count += 1
+        params = extra_params or {}
+        req_purpose = str(
+            params.get("query_purpose")
+            or params.get("purpose")
+            or kwargs.get("query_purpose")
+            or kwargs.get("purpose")
+            or ""
+        ).strip().lower()
+        req_dest = str(
+            params.get("destination") or kwargs.get("destination") or ""
+        ).strip().lower()
+
+        has_purpose_tags = any(
+            isinstance(f.artifact_ref, dict)
+            and (f.artifact_ref.get("query_purpose") or f.artifact_ref.get("purpose"))
+            for f in self._fixtures
+        )
+        if has_purpose_tags and req_purpose:
+            scoped = []
+            for f in self._fixtures:
+                ref = f.artifact_ref if isinstance(f.artifact_ref, dict) else {}
+                f_purpose = str(ref.get("query_purpose") or ref.get("purpose") or "").strip().lower()
+                if f_purpose != req_purpose:
+                    continue
+                f_dest = str(ref.get("destination") or "").strip().lower()
+                if req_dest and f_dest and req_dest not in f_dest and f_dest not in req_dest:
+                    continue
+                scoped.append(f)
+            return scoped[:limit]
+
         query_lower = query.lower()
         matched = [
             f

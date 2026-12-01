@@ -1,10 +1,12 @@
 """Combined direct Python trace for 0007 Slices 1, 2, and 3.
 
 Exercises:
-1. Planning HITL -> parallel research -> routed itinerary (via run_hitl_pipeline.run_pipeline).
-2. Controlled closure event -> streamed progress -> detour proposal -> traveler approval -> versioned route activation.
-3. Inescapable closure (no detour) -> fail closed INFEASIBLE with blocked segment and zero invented legs.
-4. Saves structured trace artifact with tested SHA, diff hash, provider modes, route IDs, and timings.
+1. Local Valhalla preflight (/status, /route, /sources_to_targets) on http://127.0.0.1:8003.
+2. Planning HITL -> parallel research -> routed itinerary on Mysuru-Srirangapatna-Mandya brief.
+3. Controlled closure event on an unfinished leg of the exact planner-published route ->
+   streamed progress -> detour proposal -> traveler approval -> versioned route activation.
+4. Inescapable closure (no detour, labeled mock_valhalla_442_infeasible) -> fail closed INFEASIBLE.
+5. Saves structured trace artifact with tested SHA, diff hash, provider modes, route IDs, and timings.
 """
 
 from __future__ import annotations
@@ -21,16 +23,23 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 from shapely.geometry import shape
 from sqlalchemy import select
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
-from run_hitl_pipeline import run_pipeline
+import run_hitl_pipeline
+from run_hitl_pipeline import DEFAULT_INCOMPLETE_BRIEF, run_pipeline
 
 import config.db as db_module
 from config.config import settings
+from contracts.llm import (
+    PlaceProposal,
+    ResearchRequest,
+    ResearchResponse,
+)
 from contracts.routing import (
     Point,
     RestrictionType,
@@ -38,8 +47,10 @@ from contracts.routing import (
 )
 from contracts.trips import TransportMode
 from functions.api.models import TripModel
+from functions.evidence_collector.fixtures import FixtureSearchAdapter, RawObservation
 from functions.orchestrator.execution.job_events import stream_job_events
 from functions.orchestrator.execution.models import ExecutionModel
+from functions.orchestrator.llm.adapters.fixture_client import FixtureLlmClient
 from functions.orchestrator.routing.repository import RouteRepository
 from functions.route_optimizer.event_replan import EventTriggeredReplanService
 from functions.route_optimizer.fixtures import MockValhallaClient
@@ -53,13 +64,110 @@ def _git_sha_and_diff_hash() -> tuple[str, str]:
     return sha, diff_hash
 
 
+async def _preflight_local_valhalla(base_url: str) -> dict[str, Any]:
+    """Verifies local Valhalla /status, /route, and /sources_to_targets before running."""
+    waypoints = [
+        Point(latitude=12.2958, longitude=76.6394),  # Mysuru
+        Point(latitude=12.3052, longitude=76.6552),  # Mysuru Palace
+        Point(latitude=12.4218, longitude=76.6932),  # Sri Ranganathaswamy Temple
+    ]
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        status_resp = await client.get(f"{base_url.rstrip('/')}/status")
+        if status_resp.status_code != 200:
+            raise RuntimeError(
+                f"Local Valhalla /status failed ({status_resp.status_code}): {status_resp.text}"
+            )
+        status_json = status_resp.json()
+
+    valhalla = ValhallaClient(base_url=base_url)
+    route_res = await valhalla.route(
+        locations=[waypoints[0], waypoints[1]], mode=TransportMode.CAR_PETROL
+    )
+    if route_res.total_distance_m <= 0:
+        raise RuntimeError("Local Valhalla /route preflight returned non-positive distance")
+
+    matrix_res = await valhalla.sources_to_targets(
+        waypoints, waypoints, mode=TransportMode.CAR_PETROL
+    )
+    if not matrix_res.durations_s or matrix_res.durations_s[0][1] is None:
+        raise RuntimeError("Local Valhalla /sources_to_targets preflight returned empty matrix")
+
+    return {
+        "endpoint": base_url,
+        "status_version": status_json.get("version"),
+        "preflight_route_distance_m": route_res.total_distance_m,
+        "preflight_matrix_size": len(matrix_res.durations_s),
+    }
+
+
 async def run_combined_trace() -> dict[str, Any]:
-    # Ensure fixture providers for LLM, weather, search; live Valhalla for routing
-    os.environ.setdefault("LLM_PROVIDER", "fixture")
-    os.environ.setdefault("WEATHER_PROVIDER", "fixture")
-    os.environ.setdefault("SEARCH_API_MODE", "fixture")
+    local_valhalla_url = os.environ.get("VALHALLA_ENDPOINT_URL", "http://127.0.0.1:8003")
+    if "127.0.0.1" not in local_valhalla_url and "localhost" not in local_valhalla_url:
+        local_valhalla_url = "http://127.0.0.1:8003"
+    os.environ["VALHALLA_ENDPOINT_URL"] = local_valhalla_url
+    settings.VALHALLA_ENDPOINT_URL = local_valhalla_url
+
+    preflight_info = await _preflight_local_valhalla(local_valhalla_url)
+
+    os.environ["LLM_PROVIDER"] = "fixture"
+    os.environ["WEATHER_PROVIDER"] = "fixture"
+    os.environ["SEARCH_API_MODE"] = "fixture"
     settings.LLM_PROVIDER = "fixture"
     settings.WEATHER_PROVIDER = "fixture"
+
+    # Align FixtureLlmClient proposals with Mysuru-Srirangapatna fixture observations
+    async def _mysuru_research_places(
+        self: FixtureLlmClient, request: ResearchRequest
+    ) -> ResearchResponse:
+        return ResearchResponse(
+            provider="fixture_mysuru_aligned",
+            recommended_pace="relaxed",
+            regional_travel_notes=["Mysuru to Srirangapatna heritage corridor"],
+            candidate_places=[
+                PlaceProposal(
+                    name="Mysuru Palace",
+                    category="heritage",
+                    estimated_latitude=12.3052,
+                    estimated_longitude=76.6552,
+                    notes="Iconic royal residence in Mysuru, open daily 10:00 to 17:30",
+                ),
+                PlaceProposal(
+                    name="Sri Ranganathaswamy Temple",
+                    category="heritage",
+                    estimated_latitude=12.4218,
+                    estimated_longitude=76.6932,
+                    notes="Ancient temple in Srirangapatna, timings 07:00 to 13:00 and 16:00 to 20:00",
+                ),
+            ],
+        )
+
+    FixtureLlmClient.research_places = _mysuru_research_places  # type: ignore[method-assign]
+
+    def _mysuru_fixture_adapter() -> FixtureSearchAdapter:
+        now = datetime.now(UTC)
+        fixtures = [
+            RawObservation.create(
+                source_url="https://karnatakatourism.org/mysuru-palace",
+                publisher="Karnataka Tourism",
+                excerpt_text="Mysuru Palace in Mysuru, Karnataka is an iconic royal residence open daily from 10:00 to 17:30.",
+                excerpt_locator="section#timings",
+                extraction_method="MANUAL_FIXTURE",
+                artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.3052, "longitude": 76.6552, "query_purpose": "attractions", "purpose": "attractions"},
+                retrieved_at=now,
+            ),
+            RawObservation.create(
+                source_url="https://karnatakatourism.org/srirangapatna-temple",
+                publisher="Karnataka Tourism",
+                excerpt_text="Sri Ranganathaswamy Temple is an ancient temple in Srirangapatna, Karnataka. Temple timings: 07:00 to 13:00 and 16:00 to 20:00.",
+                excerpt_locator="section#timings",
+                extraction_method="MANUAL_FIXTURE",
+                artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.4218, "longitude": 76.6932, "query_purpose": "attractions", "purpose": "attractions"},
+                retrieved_at=now,
+            ),
+        ]
+        return FixtureSearchAdapter(fixtures=fixtures)
+
+    run_hitl_pipeline._build_acceptance_fixture_adapter = _mysuru_fixture_adapter
 
     # 1. Planning HITL -> parallel research -> routed itinerary
     plan_summary = await run_pipeline(
@@ -67,6 +175,7 @@ async def run_combined_trace() -> dict[str, Any]:
         start_date_str="2026-11-25",
         end_date_str="2026-11-26",
         stop_at_question=False,
+        input_brief=dict(DEFAULT_INCOMPLETE_BRIEF),
     )
 
     job_id = uuid.UUID(plan_summary["job_id"])
@@ -91,16 +200,16 @@ async def run_combined_trace() -> dict[str, Any]:
         assert base_route_model is not None
         base_route = base_route_model.to_optimized_route()
 
-    if not base_route.legs or not any(
+    if len(base_route.legs) < 2 or not all(
         leg.geometry and leg.geometry.get("coordinates") for leg in base_route.legs
     ):
         raise RuntimeError(
-            f"Planner-published route {base_route.id} has no real legs/geometry "
+            f"Planner-published route {base_route.id} must have >= 2 legs with GeoJSON geometry "
             f"(status={base_route.status}, stops={len(base_route.stops)}, legs={len(base_route.legs)})"
         )
 
-    # 2. Controlled closure event on Leg 1 (or Leg 0 if single leg)
-    target_leg = base_route.legs[1] if len(base_route.legs) > 1 else base_route.legs[0]
+    # 2. Controlled closure event on Leg 1 (unfinished leg) of the exact planner-published route
+    target_leg = base_route.legs[1]
     coords = (target_leg.geometry or {}).get("coordinates", [])
     mid_lon, mid_lat = coords[len(coords) // 2]
     d = 0.002
@@ -136,12 +245,11 @@ async def run_combined_trace() -> dict[str, Any]:
         effective_end=curr_time + timedelta(hours=4),
         published_at=pub_time,
         applicable_modes=[TransportMode.CAR_PETROL, "driving"],
-        description="Controlled road closure for combined Slice 3 trace",
+        description="Controlled road closure on planner-published route leg 1",
         route_id=base_route.id,
         expected_route_version=base_route.route_version,
     )
 
-    # Create a dedicated ROUTE_REPLAN execution for mid-trip replanning
     replan_exec_id = uuid.uuid4()
     async with session_factory() as session:
         session.add(
@@ -160,7 +268,7 @@ async def run_combined_trace() -> dict[str, Any]:
         )
         await session.commit()
 
-    valhalla_client = ValhallaClient()
+    valhalla_client = ValhallaClient(base_url=local_valhalla_url)
     replan_service = EventTriggeredReplanService(valhalla_client=valhalla_client)
 
     async with session_factory() as session:
@@ -182,7 +290,6 @@ async def run_combined_trace() -> dict[str, Any]:
     assert replan_res.candidate_route_id is not None
     assert replan_res.question_id is not None
 
-    # Verify completed stops preserved and detour avoids closure
     async with session_factory() as session:
         repo = RouteRepository(session)
         cand_model = await repo.get_route_by_id(replan_res.candidate_route_id, owner_id=owner_id)
@@ -199,7 +306,6 @@ async def run_combined_trace() -> dict[str, Any]:
         if leg.geometry and leg.geometry.get("coordinates")
     )
 
-    # Traveler approves detour
     async with session_factory() as session:
         approval_res = await replan_service.submit_replan_approval(
             session,
@@ -212,7 +318,7 @@ async def run_combined_trace() -> dict[str, Any]:
     assert approval_res.status == "APPROVED"
     assert approval_res.active_route_id == replan_res.candidate_route_id
 
-    streamed_events: list[str] = []
+    streamed_events: list[dict[str, Any]] = []
     async for evt in stream_job_events(
         session_factory,
         execution_id=replan_exec_id,
@@ -220,7 +326,7 @@ async def run_combined_trace() -> dict[str, Any]:
         start_cursor=0,
         timeout_seconds=5.0,
     ):
-        streamed_events.append(evt.event_type)
+        streamed_events.append({"sequence": evt.sequence, "event_type": evt.event_type})
 
     # 3. Inescapable closure (no-detour) case on a controlled mock
     valhalla_infeasible = MockValhallaClient()
@@ -314,6 +420,7 @@ async def run_combined_trace() -> dict[str, Any]:
         "verified_at": datetime.now(UTC).isoformat(),
         "tested_git_sha": git_sha,
         "git_diff_hash": diff_hash,
+        "local_valhalla_preflight": preflight_info,
         "provider_modes": plan_summary.get("provider_modes", {}),
         "closure_injection_mode": "controlled_synthetic_event",
         "no_detour_mode": "mock_valhalla_442_infeasible",
@@ -323,10 +430,12 @@ async def run_combined_trace() -> dict[str, Any]:
             "trip_id": str(trip_id),
             "baseline_route_id": str(base_route_id),
             "baseline_route_version": base_route.route_version,
+            "baseline_legs_count": len(base_route.legs),
             "final_status": plan_summary.get("final_status"),
             "metrics": plan_summary.get("metrics", {}),
         },
         "replan_detour_metrics": {
+            "replan_execution_id": str(replan_exec_id),
             "parent_route_id": str(replan_res.parent_route_id),
             "candidate_route_id": str(replan_res.candidate_route_id),
             "active_route_id": str(approval_res.active_route_id),
@@ -336,7 +445,7 @@ async def run_combined_trace() -> dict[str, Any]:
             "completed_stops_preserved": completed_preserved,
             "detour_avoids_closure": detour_avoids_closure,
             "hitl_approval_status": approval_res.status,
-            "streamed_event_types": streamed_events,
+            "streamed_events": streamed_events,
         },
         "inescapable_closure_metrics": {
             "status": infeasible_res.status,
@@ -351,7 +460,7 @@ async def run_combined_trace() -> dict[str, Any]:
         json.dump(trace, f, indent=2)
 
     print(f"Combined trace written to {out_path}")
-    print(f"Baseline route: {base_route_id} (v{base_route.route_version}) -> Detour: {approval_res.active_route_id} (v{approval_res.active_route_version})")
+    print(f"Planner route: {base_route_id} (v{base_route.route_version}, legs={len(base_route.legs)}) -> Detour: {approval_res.active_route_id} (v{approval_res.active_route_version})")
     print(f"Completed stops preserved: {completed_preserved}, Detour avoids closure: {detour_avoids_closure}")
     print(f"Inescapable closure status: {infeasible_res.status}, legs: {len(inf_model.legs or [])}")
     return trace
