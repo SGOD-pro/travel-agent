@@ -1,0 +1,53 @@
+{
+  "verified_at": "2026-12-01T15:37:53.142022+00:00",
+  "tested_git_sha": "4c9be0d738679343439a1dbe1eacdf18ded19335",
+  "git_diff_hash": "578a0c4e632b6c47c789285b244b85d0264381c241f7cad0a18ccda0183333fc",
+  "provider_modes": {
+    "llm": "fixture",
+    "weather": "fixture",
+    "search": "fixture",
+    "routing": "live_valhalla"
+  },
+  "closure_injection_mode": "controlled_synthetic_event",
+  "live_alert_discovery": "not_exercised_separate_check",
+  "planning_metrics": {
+    "job_id": "8ded20c0-e4aa-41ab-afbe-d537a9430f1c",
+    "trip_id": "b78e6a62-2e31-49b3-98ff-25d64977f8a1",
+    "baseline_route_id": "868cf67c-0765-4e29-b7dc-965bfaa86f27",
+    "baseline_route_version": 2,
+    "final_status": "SUCCEEDED",
+    "metrics": {
+      "time_to_first_useful_event_ms": 239.92,
+      "longest_progress_gap_ms": 3731.23,
+      "heartbeats_count": 1,
+      "total_runtime_ms": 6934.74,
+      "events_count": 19
+    }
+  },
+  "replan_detour_metrics": {
+    "parent_route_id": "868cf67c-0765-4e29-b7dc-965bfaa86f27",
+    "candidate_route_id": "e65fb1c9-0f4c-42ee-b857-481ebf5d6442",
+    "active_route_id": "e65fb1c9-0f4c-42ee-b857-481ebf5d6442",
+    "active_route_version": 3,
+    "detection_delay_ms": 600000.0,
+    "computation_time_ms": 12013.334794000002,
+    "completed_stops_preserved": true,
+    "detour_avoids_closure": true,
+    "hitl_approval_status": "APPROVED",
+    "streamed_event_types": [
+      "RESTRICTION_DETECTED",
+      "REPLAN_STARTED",
+      "REPLAN_PROPOSED",
+      "QUESTION_ASKED",
+      "QUESTION_ANSWERED",
+      "ROUTE_REPLANNED",
+      "EXECUTION_SUCCEEDED"
+    ]
+  },
+  "inescapable_closure_metrics": {
+    "status": "INFEASIBLE",
+    "candidate_route_id": "78d1f784-8996-4ae5-bbba-52f80a5796c5",
+    "legs_count": 0,
+    "reason": "NO_FEASIBLE_DETOUR: Segment blocked with no valid bypass"
+  }
+}

@@ -38,11 +38,16 @@ from contracts.routing import (
 )
 from contracts.trips import TransportMode
 from functions.api.models import TripModel, TripVersionModel
-from functions.orchestrator.execution.job_events import JobEventModel, stream_job_events
+from functions.orchestrator.execution.job_events import (
+    JobEventModel,
+    get_job_events,
+    stream_job_events,
+)
 from functions.orchestrator.execution.models import (
     ExecutionModel,
     TravelerQuestionModel,
 )
+from functions.orchestrator.hitl.service import StaleContextError
 from functions.orchestrator.routing.models import RouteModel
 from functions.orchestrator.routing.repository import RouteRepository
 from functions.route_optimizer.event_replan import EventTriggeredReplanService
@@ -983,3 +988,283 @@ class TestEventTriggeredReplanningPostgres:
             ).scalar_one()
             assert trip_row.current_route_id == base_route_id
             assert trip_row.current_version == 2
+
+    async def test_streaming_observes_restriction_and_replan_start_while_provider_open(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Regression 1: Separate reader observes committed RESTRICTION_DETECTED & REPLAN_STARTED while provider call is held open."""
+        import asyncio
+
+        owner_id = uuid.uuid4()
+        trip_id = uuid.uuid4()
+        exec_id = uuid.uuid4()
+        base_time = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
+
+        base_route_id, completed_ids, _, _ = await _setup_trip_and_baseline_route(
+            session_factory,
+            owner_id=owner_id,
+            trip_id=trip_id,
+            exec_id=exec_id,
+            base_time=base_time,
+        )
+
+        curr_loc = Point(latitude=22.5580, longitude=88.3510)
+        curr_time = base_time + timedelta(minutes=90)
+        closure_poly = {
+            "type": "Polygon",
+            "coordinates": [
+                [[88.345, 22.570], [88.348, 22.570], [88.348, 22.573], [88.345, 22.573], [88.345, 22.570]]
+            ],
+        }
+        closure_event = RoadRestrictionEvent(
+            event_id=uuid.uuid4(),
+            claim_id=None,
+            restriction_type=RestrictionType.ROAD_CLOSURE,
+            geometry=closure_poly,
+            is_verified=True,
+            is_active=True,
+            effective_start=curr_time - timedelta(minutes=30),
+            effective_end=curr_time + timedelta(hours=3),
+            published_at=curr_time - timedelta(minutes=5),
+            applicable_modes=[TransportMode.CAR_PETROL],
+            route_id=base_route_id,
+            expected_route_version=1,
+        )
+
+        provider_entered = asyncio.Event()
+        release_provider = asyncio.Event()
+        valhalla_mock = MockValhallaClient()
+        orig_route = valhalla_mock.route
+
+        async def _held_open_route(
+            locations: list[Point],
+            mode: TransportMode | str | None = None,
+            exclude_polygons: list[list[list[float]]] | None = None,
+        ) -> Any:
+            provider_entered.set()
+            await release_provider.wait()
+            mode_val = TransportMode(mode) if isinstance(mode, str) else (mode or TransportMode.CAR_PETROL)
+            return await orig_route(locations, mode=mode_val, exclude_polygons=exclude_polygons)
+
+        valhalla_mock.route = _held_open_route  # type: ignore[assignment]
+        service = EventTriggeredReplanService(valhalla_client=valhalla_mock)
+
+        async def _run_replan() -> Any:
+            async with session_factory() as session:
+                res = await service.process_restriction_event(
+                    session,
+                    event=closure_event,
+                    execution_id=exec_id,
+                    owner_id=owner_id,
+                    trip_id=trip_id,
+                    current_location=curr_loc,
+                    completed_stop_ids=completed_ids,
+                    current_time=curr_time,
+                    require_traveler_approval=True,
+                )
+                await session.commit()
+                return res
+
+        replan_task = asyncio.create_task(_run_replan())
+        await asyncio.wait_for(provider_entered.wait(), timeout=10.0)
+
+        # While provider call is held open, separate reader must observe committed events
+        async with session_factory() as reader_session:
+            events, _ = await get_job_events(
+                reader_session, execution_id=exec_id, owner_id=owner_id, cursor=0
+            )
+            types_seen = [e.event_type for e in events]
+            assert "RESTRICTION_DETECTED" in types_seen
+            assert "REPLAN_STARTED" in types_seen
+            assert "REPLAN_PROPOSED" not in types_seen
+
+            # Verify DB row locks were released before external provider call
+            locked_exec = (
+                await reader_session.execute(
+                    select(ExecutionModel).where(ExecutionModel.id == exec_id).with_for_update(nowait=True)
+                )
+            ).scalar_one()
+            assert locked_exec.id == exec_id
+            await reader_session.rollback()
+
+        release_provider.set()
+        result = await asyncio.wait_for(replan_task, timeout=10.0)
+        assert result.status == "WAITING_USER"
+
+        # Duplicate delivery after split still returns DUPLICATE_DELIVERY
+        async with session_factory() as session:
+            dup_res = await service.process_restriction_event(
+                session,
+                event=closure_event,
+                execution_id=exec_id,
+                owner_id=owner_id,
+                trip_id=trip_id,
+                current_location=curr_loc,
+                completed_stop_ids=completed_ids,
+                current_time=curr_time,
+            )
+            await session.commit()
+        assert dup_res.status == "DUPLICATE_DELIVERY"
+        assert dup_res.is_duplicate is True
+
+    async def test_stale_and_duplicate_replan_approval_rejected_atomically(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Regression 2: Changing active route in another TX rejects old approval atomically; duplicate approval does not publish twice."""
+        owner_id = uuid.uuid4()
+        trip_id = uuid.uuid4()
+        exec_id = uuid.uuid4()
+        base_time = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
+
+        base_route_id, completed_ids, stops_v1, legs_v1 = await _setup_trip_and_baseline_route(
+            session_factory,
+            owner_id=owner_id,
+            trip_id=trip_id,
+            exec_id=exec_id,
+            base_time=base_time,
+        )
+
+        curr_loc = Point(latitude=22.5580, longitude=88.3510)
+        curr_time = base_time + timedelta(minutes=90)
+        closure_poly = {
+            "type": "Polygon",
+            "coordinates": [
+                [[88.345, 22.570], [88.348, 22.570], [88.348, 22.573], [88.345, 22.573], [88.345, 22.570]]
+            ],
+        }
+        closure_event = RoadRestrictionEvent(
+            event_id=uuid.uuid4(),
+            claim_id=None,
+            restriction_type=RestrictionType.ROAD_CLOSURE,
+            geometry=closure_poly,
+            is_verified=True,
+            is_active=True,
+            effective_start=curr_time - timedelta(minutes=30),
+            effective_end=curr_time + timedelta(hours=3),
+            published_at=curr_time,
+            applicable_modes=[TransportMode.CAR_PETROL],
+            route_id=base_route_id,
+            expected_route_version=1,
+        )
+
+        service = EventTriggeredReplanService(valhalla_client=MockValhallaClient())
+
+        async with session_factory() as session:
+            res = await service.process_restriction_event(
+                session,
+                event=closure_event,
+                execution_id=exec_id,
+                owner_id=owner_id,
+                trip_id=trip_id,
+                current_location=curr_loc,
+                completed_stop_ids=completed_ids,
+                current_time=curr_time,
+                require_traveler_approval=True,
+            )
+            await session.commit()
+        assert res.question_id is not None
+
+        # Change active route in another transaction (e.g. route v3)
+        new_active_route_id = uuid.uuid4()
+        async with session_factory() as session:
+            repo = RouteRepository(session)
+            opt_v3 = OptimizedRoute(
+                id=new_active_route_id,
+                owner_id=owner_id,
+                trip_id=trip_id,
+                execution_id=exec_id,
+                route_version=3,
+                status=RouteStatus.FEASIBLE,
+                solver_status=SolverStatus.OPTIMAL,
+                departure_at=base_time,
+                stops=stops_v1,
+                legs=legs_v1,
+                total_distance_m=7000,
+                total_travel_seconds=3600,
+            )
+            await repo.save_route(
+                opt_v3,
+                owner_id=owner_id,
+                trip_id=trip_id,
+                execution_id=exec_id,
+                route_version=3,
+            )
+            trip_row = (
+                await session.execute(select(TripModel).where(TripModel.id == trip_id))
+            ).scalar_one()
+            trip_row.current_route_id = new_active_route_id
+            await session.commit()
+
+        # Submitting old approval must fail atomically with StaleContextError
+        async with session_factory() as session:
+            with pytest.raises(StaleContextError):
+                await service.submit_replan_approval(
+                    session,
+                    question_id=res.question_id,
+                    caller_id=owner_id,
+                    decision="APPROVE",
+                )
+            await session.rollback()
+
+        # Verify active route is still new_active_route_id and question is still PENDING
+        async with session_factory() as session:
+            trip_row = (
+                await session.execute(select(TripModel).where(TripModel.id == trip_id))
+            ).scalar_one()
+            assert trip_row.current_route_id == new_active_route_id
+            q_row = (
+                await session.execute(
+                    select(TravelerQuestionModel).where(TravelerQuestionModel.id == res.question_id)
+                )
+            ).scalar_one()
+            assert q_row.status == "PENDING"
+            evts, _ = await get_job_events(session, execution_id=exec_id, owner_id=owner_id, cursor=0)
+            assert not any(e.event_type == "ROUTE_REPLANNED" for e in evts)
+
+        # Now test duplicate approval idempotency on a fresh trip
+        owner_2 = uuid.uuid4()
+        trip_2 = uuid.uuid4()
+        exec_2 = uuid.uuid4()
+        base_2, comp_2, _, _ = await _setup_trip_and_baseline_route(
+            session_factory,
+            owner_id=owner_2,
+            trip_id=trip_2,
+            exec_id=exec_2,
+            base_time=base_time,
+        )
+        ev_2 = closure_event.model_copy(update={"event_id": uuid.uuid4(), "route_id": base_2})
+        async with session_factory() as session:
+            res_2 = await service.process_restriction_event(
+                session,
+                event=ev_2,
+                execution_id=exec_2,
+                owner_id=owner_2,
+                trip_id=trip_2,
+                current_location=curr_loc,
+                completed_stop_ids=comp_2,
+                current_time=curr_time,
+                require_traveler_approval=True,
+            )
+            await session.commit()
+        assert res_2.question_id is not None
+
+        async with session_factory() as session:
+            app_1 = await service.submit_replan_approval(
+                session, question_id=res_2.question_id, caller_id=owner_2, decision="APPROVE"
+            )
+            await session.commit()
+        assert app_1.is_duplicate is False
+
+        async with session_factory() as session:
+            app_2 = await service.submit_replan_approval(
+                session, question_id=res_2.question_id, caller_id=owner_2, decision="APPROVE"
+            )
+            await session.commit()
+        assert app_2.is_duplicate is True
+
+        async with session_factory() as session:
+            evts_2, _ = await get_job_events(session, execution_id=exec_2, owner_id=owner_2, cursor=0)
+            assert sum(1 for e in evts_2 if e.event_type == "ROUTE_REPLANNED") == 1
+            assert sum(1 for e in evts_2 if e.event_type == "EXECUTION_SUCCEEDED") == 1
