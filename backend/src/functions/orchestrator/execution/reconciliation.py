@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict
 
-import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -504,47 +503,164 @@ class CompletionReconciliationService:
                     {"now": now, "event_id": event_id},
                 )
 
-                # Phase 7: Check Execution Step Completion and Persist Durable Graph Resume Action
-                remaining_tasks_res = await session.execute(
-                    select(sa.func.count(TaskModel.id)).where(
-                        TaskModel.execution_id == execution_id,
-                        TaskModel.status.in_(["PENDING", "CLAIMED", "RUNNING"]),
-                    )
-                )
-                remaining_count = remaining_tasks_res.scalar() or 0
+                # Phase 7: Explicit Join with Bounded Wait and Coverage Gap Handling
+                all_tasks_stmt = select(TaskModel).where(TaskModel.execution_id == execution_id)
+                all_exec_tasks = list((await session.execute(all_tasks_stmt)).scalars().all())
+
+                def _is_required(t: TaskModel) -> bool:
+                    if t.worker in ("OPTIMIZER", "ROUTE_OPTIMIZER"):
+                        return True
+                    p = t.payload_ref or {}
+                    if "is_required" in p:
+                        return bool(p["is_required"])
+                    return True
+
+                active_required = [
+                    t for t in all_exec_tasks
+                    if _is_required(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
+                ]
+                failed_required = [
+                    t for t in all_exec_tasks
+                    if _is_required(t) and t.status in ("FAILED", "CANCELLED")
+                ]
+                completed_required = [
+                    t for t in all_exec_tasks
+                    if _is_required(t) and t.status == "COMPLETED"
+                ]
+                active_optional = [
+                    t for t in all_exec_tasks
+                    if not _is_required(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
+                ]
+                failed_optional = [
+                    t for t in all_exec_tasks
+                    if not _is_required(t) and t.status in ("FAILED", "CANCELLED")
+                ]
+                completed_optional = [
+                    t for t in all_exec_tasks
+                    if not _is_required(t) and t.status == "COMPLETED"
+                ]
+
                 graph_resumed = False
                 resume_event_id: uuid.UUID | None = None
 
-                if remaining_count == 0:
-                    failed_tasks_res = await session.execute(
-                        select(sa.func.count(TaskModel.id)).where(
-                            TaskModel.execution_id == execution_id,
-                            TaskModel.status.in_(["FAILED", "CANCELLED"]),
+                if len(failed_required) > 0:
+                    # Required task failed: execution fails immediately so joins do not hang
+                    if execution.status != "FAILED":
+                        execution.status = "FAILED"
+                        execution.updated_at = now
+                        fail_event_id = uuid.uuid4()
+                        session.add(
+                            OutboxEventModel(
+                                id=fail_event_id,
+                                execution_id=execution_id,
+                                aggregate_id=execution_id,
+                                task_id=task_id,
+                                kind="EXECUTION_FAILED",
+                                event_type="EXECUTION_FAILED",
+                                payload_ref={
+                                    "execution_id": str(execution_id),
+                                    "reason": "required_task_failed",
+                                },
+                                payload={
+                                    "execution_id": str(execution_id),
+                                    "reason": "required_task_failed",
+                                },
+                                due_at=now,
+                                attempts=0,
+                                created_at=now,
+                            )
                         )
-                    )
-                    failed_count = failed_tasks_res.scalar() or 0
+                        await record_job_event(
+                            session,
+                            execution_id=execution_id,
+                            event_type="EXECUTION_FAILED",
+                            safe_payload={
+                                "status": "FAILED",
+                                "reason": "required_task_failed",
+                            },
+                        )
 
-                    if failed_count > 0:
-                        # Tasks failed or cancelled: transition execution to FAILED so joins do not wait forever
-                        if execution.status != "FAILED":
-                            execution.status = "FAILED"
+                elif len(active_required) == 0 and (completed_required or (not active_optional and completed_optional)):
+                    # All required tasks finished. Check optional work and bounded wait.
+                    all_optional_done = len(active_optional) == 0
+                    bounded_wait_expired = False
+                    if not all_optional_done:
+                        max_wait = max(
+                            (
+                                float((t.payload_ref or {}).get("bounded_wait_seconds", 0.0))
+                                for t in active_optional
+                            ),
+                            default=0.0,
+                        )
+                        if completed_required:
+                            last_req_time = max(t.updated_at for t in completed_required)
+                            elapsed = (now - last_req_time).total_seconds()
+                            bounded_wait_expired = elapsed >= max_wait
+                        else:
+                            bounded_wait_expired = max_wait <= 0.0
+
+                    if all_optional_done or bounded_wait_expired:
+                        missing_purposes = [
+                            str((t.payload_ref or {}).get("purpose") or t.id)
+                            for t in (active_optional + failed_optional)
+                        ]
+                        if missing_purposes:
+                            coverage_gap_msg = (
+                                f"Optional research omitted: {', '.join(missing_purposes)} "
+                                f"({len(active_optional)} active, {len(failed_optional)} failed)"
+                            )
+                            await record_job_event(
+                                session,
+                                execution_id=execution_id,
+                                event_type="OPTIONAL_RESEARCH_SKIPPED",
+                                safe_payload={
+                                    "missing_purposes": missing_purposes,
+                                    "coverage_gap": coverage_gap_msg,
+                                },
+                            )
+                            if active_graph is not None:
+                                cfg = {"configurable": {"thread_id": str(execution_id)}}
+                                skipped_items = [
+                                    {"area": p, "purpose": p, "reason": "optional_research_wait_elapsed"}
+                                    for p in missing_purposes
+                                ]
+                                await active_graph.aupdate_state(
+                                    config=cfg,
+                                    values={
+                                        "missing_research_results": missing_purposes,
+                                        "coverage_gap": coverage_gap_msg,
+                                        "skipped_research_areas": skipped_items,
+                                    },
+                                )
+
+                        if execution.workflow in (
+                            "ROUTE_OPTIMIZATION",
+                            "ROUTE_REPLAN",
+                            "OPTIMIZER",
+                            "ROUTE_OPTIMIZER",
+                        ):
+                            execution.status = "SUCCEEDED"
+                            execution.lease_token = None
+                            execution.lease_expiry = None
                             execution.updated_at = now
-                            fail_event_id = uuid.uuid4()
+                            success_event_id = uuid.uuid4()
                             session.add(
                                 OutboxEventModel(
-                                    id=fail_event_id,
+                                    id=success_event_id,
                                     execution_id=execution_id,
                                     aggregate_id=execution_id,
                                     task_id=task_id,
-                                    kind="EXECUTION_FAILED",
-                                    event_type="EXECUTION_FAILED",
+                                    kind="EXECUTION_SUCCEEDED",
+                                    event_type="EXECUTION_SUCCEEDED",
                                     payload_ref={
                                         "execution_id": str(execution_id),
-                                        "reason": "tasks_failed_or_cancelled",
+                                        "status": "SUCCEEDED",
+                                        "workflow": execution.workflow,
                                     },
                                     payload={
                                         "execution_id": str(execution_id),
-                                        "reason": "tasks_failed_or_cancelled",
+                                        "status": "SUCCEEDED",
+                                        "workflow": execution.workflow,
                                     },
                                     due_at=now,
                                     attempts=0,
@@ -554,95 +670,49 @@ class CompletionReconciliationService:
                             await record_job_event(
                                 session,
                                 execution_id=execution_id,
-                                event_type="EXECUTION_FAILED",
-                                safe_payload={
-                                    "status": "FAILED",
-                                    "reason": "tasks_failed_or_cancelled",
-                                },
-                            )
-                    elif execution.workflow in (
-                        "ROUTE_OPTIMIZATION",
-                        "ROUTE_REPLAN",
-                        "OPTIMIZER",
-                        "ROUTE_OPTIMIZER",
-                    ):
-                        # All tasks completed successfully for standalone optimizer workflow:
-                        # Reconcile directly to terminal SUCCEEDED status
-                        execution.status = "SUCCEEDED"
-                        execution.lease_token = None
-                        execution.lease_expiry = None
-                        execution.updated_at = now
-                        success_event_id = uuid.uuid4()
-                        session.add(
-                            OutboxEventModel(
-                                id=success_event_id,
-                                execution_id=execution_id,
-                                aggregate_id=execution_id,
-                                task_id=task_id,
-                                kind="EXECUTION_SUCCEEDED",
                                 event_type="EXECUTION_SUCCEEDED",
-                                payload_ref={
-                                    "execution_id": str(execution_id),
+                                safe_payload={
                                     "status": "SUCCEEDED",
                                     "workflow": execution.workflow,
                                 },
-                                payload={
-                                    "execution_id": str(execution_id),
-                                    "status": "SUCCEEDED",
-                                    "workflow": execution.workflow,
-                                },
-                                due_at=now,
-                                attempts=0,
-                                created_at=now,
                             )
-                        )
-                        await record_job_event(
-                            session,
-                            execution_id=execution_id,
-                            event_type="EXECUTION_SUCCEEDED",
-                            safe_payload={
-                                "status": "SUCCEEDED",
-                                "workflow": execution.workflow,
-                            },
-                        )
-                    elif execution.status == "WAITING_TASKS":
-                        # Non-optimizer graph workflow: persist durable graph-resume action and transition to RUNNING state
-                        execution.status = "RUNNING"
-                        execution.updated_at = now
-                        resume_event_id = uuid.uuid4()
-                        session.add(
-                            OutboxEventModel(
-                                id=resume_event_id,
+                        elif execution.status == "WAITING_TASKS":
+                            execution.status = "RUNNING"
+                            execution.updated_at = now
+                            resume_event_id = uuid.uuid4()
+                            session.add(
+                                OutboxEventModel(
+                                    id=resume_event_id,
+                                    execution_id=execution_id,
+                                    aggregate_id=execution_id,
+                                    task_id=task_id,
+                                    kind="EXECUTION_RESUME",
+                                    event_type="EXECUTION_RESUME",
+                                    payload_ref={
+                                        "execution_id": str(execution_id),
+                                        "action": "resume_graph",
+                                        "triggered_by_task_id": str(task_id),
+                                    },
+                                    payload={
+                                        "execution_id": str(execution_id),
+                                        "action": "resume_graph",
+                                        "triggered_by_task_id": str(task_id),
+                                    },
+                                    due_at=now,
+                                    attempts=0,
+                                    created_at=now,
+                                )
+                            )
+                            await record_job_event(
+                                session,
                                 execution_id=execution_id,
-                                aggregate_id=execution_id,
-                                task_id=task_id,
-                                kind="EXECUTION_RESUME",
-                                event_type="EXECUTION_RESUME",
-                                payload_ref={
-                                    "execution_id": str(execution_id),
+                                event_type="GRAPH_RESUMED",
+                                safe_payload={
+                                    "status": "RUNNING",
                                     "action": "resume_graph",
-                                    "triggered_by_task_id": str(task_id),
                                 },
-                                payload={
-                                    "execution_id": str(execution_id),
-                                    "action": "resume_graph",
-                                    "triggered_by_task_id": str(task_id),
-                                },
-                                due_at=now,
-                                attempts=0,
-                                created_at=now,
                             )
-                        )
-                        await record_job_event(
-                            session,
-                            execution_id=execution_id,
-                            event_type="GRAPH_RESUMED",
-                            safe_payload={
-                                "status": "RUNNING",
-                                "action": "resume_graph",
-                            },
-                        )
-                        graph_resumed = True
+                            graph_resumed = True
 
                 result_status = (
                     "APPLIED"
@@ -712,6 +782,79 @@ class CompletionReconciliationService:
             res = await self.reconcile_task_event(event=event, graph=graph)
             results.append(res)
 
+        return results
+
+    async def check_and_resume_bounded_joins(
+        self,
+        *,
+        execution_id: uuid.UUID | None = None,
+        owner_id: uuid.UUID | None = None,
+        graph: Any | None = None,
+    ) -> list[ReconciliationResult]:
+        """Scans WAITING_TASKS executions where all required tasks are done and optional bounded wait expired."""
+        now = datetime.now(UTC)
+        results: list[ReconciliationResult] = []
+        async with self._session_factory() as session:
+            stmt = select(ExecutionModel).where(ExecutionModel.status == "WAITING_TASKS")
+            if execution_id is not None:
+                stmt = stmt.where(ExecutionModel.id == execution_id)
+            if owner_id is not None:
+                stmt = stmt.where(ExecutionModel.owner_id == owner_id)
+            stmt = stmt.limit(20)
+            executions = list((await session.execute(stmt)).scalars().all())
+
+        for execution in executions:
+            async with self._session_factory() as session:
+                all_tasks_stmt = select(TaskModel).where(TaskModel.execution_id == execution.id)
+                all_tasks = list((await session.execute(all_tasks_stmt)).scalars().all())
+                if not all_tasks:
+                    continue
+
+                def _is_req(t: TaskModel) -> bool:
+                    if t.worker in ("OPTIMIZER", "ROUTE_OPTIMIZER"):
+                        return True
+                    p = t.payload_ref or {}
+                    if "is_required" in p:
+                        return bool(p["is_required"])
+                    return True
+
+                active_req = [
+                    t for t in all_tasks if _is_req(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
+                ]
+                failed_req = [
+                    t for t in all_tasks if _is_req(t) and t.status in ("FAILED", "CANCELLED")
+                ]
+                completed_req = [
+                    t for t in all_tasks if _is_req(t) and t.status == "COMPLETED"
+                ]
+                active_opt = [
+                    t for t in all_tasks if not _is_req(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
+                ]
+
+                if active_req or failed_req:
+                    continue
+                if not completed_req:
+                    continue
+
+                max_wait = max(
+                    (float((t.payload_ref or {}).get("bounded_wait_seconds", 0.0)) for t in active_opt),
+                    default=0.0,
+                )
+                last_time = max(t.updated_at for t in completed_req)
+                if (now - last_time).total_seconds() < max_wait:
+                    continue
+
+                trigger_task = completed_req[0]
+                dummy_event = {
+                    "event_id": str(uuid.uuid4()),
+                    "task_id": str(trigger_task.id),
+                    "execution_id": str(execution.id),
+                    "attempt": trigger_task.attempt,
+                    "event_type": "TASK_COMPLETED",
+                    "output": trigger_task.payload_ref or {},
+                }
+            res = await self.reconcile_task_event(event=dummy_event, graph=graph)
+            results.append(res)
         return results
 
     async def run_reconciliation_loop(

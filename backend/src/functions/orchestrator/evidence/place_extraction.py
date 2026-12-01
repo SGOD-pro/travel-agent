@@ -316,7 +316,37 @@ class PlaceExtractionService:
         combined = f"{title} {text}".lower()
         if any(
             w in combined
-            for w in ("restaurant", "food", "cafe", "dhaba", "dining", "cuisine", "bakery", "sweet")
+            for w in (
+                "restaurant",
+                "food",
+                "cafe",
+                "dhaba",
+                "dining",
+                "cuisine",
+                "bakery",
+                "sweet",
+                "wharf",
+                "kitchen",
+                "canteen",
+                "bar",
+                "pub",
+                "grill",
+                "diner",
+                "seafood",
+                "pizzeria",
+                "steakhouse",
+                "brewhouse",
+                "brewery",
+                "sweets",
+                "sweet mart",
+                "coffee",
+                "thali",
+                "biryani",
+                "dosa",
+                "bhojanalaya",
+                "mess",
+                "bhavan",
+            )
         ):
             return "restaurant"
         if any(w in combined for w in ("street food", "chaat", "snack", "roll", "stall", "vendor")):

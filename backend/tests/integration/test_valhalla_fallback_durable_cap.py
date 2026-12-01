@@ -236,7 +236,7 @@ async def test_durable_three_attempt_cap_across_crash_and_redelivery(
             await s_exp.commit()
 
         recovery = TaskRecoveryService(session_factory, base_backoff_seconds=1)
-        rec = await recovery.recover_expired_leases()
+        rec = await recovery.recover_expired_leases(execution_id=execution_id)
         assert task_id in rec.recovered_retried
 
         # Ensure uncertain crashed attempt was NOT refunded after recovery

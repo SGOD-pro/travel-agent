@@ -1,0 +1,1023 @@
+{
+  "runner": "run_hitl_pipeline.py",
+  "started_at": "2026-11-30T20:09:49.850857+00:00",
+  "database_target": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "dbname": "acceptance_db"
+  },
+  "resume_mode": true,
+  "start_cursor": 3,
+  "job_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+  "question_presented": {
+    "id": "1edc1752-a324-4755-b52b-210cd85f53a0",
+    "key": "travel_dates",
+    "type": "DATE_RANGE",
+    "prompt": "Please specify your travel dates (start_date and end_date in YYYY-MM-DD format) to continue planning your trip.",
+    "rules": {
+      "type": "date_range",
+      "fields": [
+        "start_date",
+        "end_date"
+      ]
+    }
+  },
+  "submitted_answer": {
+    "start_date": "2026-11-25",
+    "end_date": "2026-11-26"
+  },
+  "answer_result": {
+    "status": "ANSWERED",
+    "context_version": 2
+  },
+  "final_status": "SUCCEEDED",
+  "timeline": [
+    {
+      "id": "5e813931-4d7b-44a6-ba33-d92aacd33c75",
+      "sequence": 1,
+      "event_type": "JOB_ACCEPTED",
+      "safe_payload": {
+        "status": "CREATED",
+        "trip_id": "940f4ad7-f017-41c6-a27f-dce0782c9227",
+        "workflow": "TRAVEL",
+        "trip_version": 1
+      },
+      "timestamp": "2026-11-30T20:09:40.788579+00:00"
+    },
+    {
+      "id": "697ac2a3-7edb-49ef-8e0e-6aa329b19d63",
+      "sequence": 2,
+      "event_type": "EXECUTION_STARTED",
+      "safe_payload": {
+        "status": "RUNNING"
+      },
+      "timestamp": "2026-11-30T20:09:40.994340+00:00"
+    },
+    {
+      "id": "5bef7408-236b-4d2f-a48b-7571a9574085",
+      "sequence": 3,
+      "event_type": "QUESTION_ASKED",
+      "safe_payload": {
+        "status": "WAITING_USER",
+        "question_id": "1edc1752-a324-4755-b52b-210cd85f53a0",
+        "question_key": "travel_dates"
+      },
+      "timestamp": "2026-11-30T20:09:41.030676+00:00"
+    },
+    {
+      "id": "daee4973-1d60-480e-8ae8-b07fb25cfb91",
+      "sequence": 4,
+      "event_type": "QUESTION_ANSWERED",
+      "safe_payload": {
+        "question_id": "1edc1752-a324-4755-b52b-210cd85f53a0",
+        "question_key": "travel_dates",
+        "context_version": 2
+      },
+      "timestamp": "2026-11-30T20:09:50.066793+00:00"
+    },
+    {
+      "id": "1320d629-5abd-4aa5-82d8-08534c92cf20",
+      "sequence": 5,
+      "event_type": "EXECUTION_RESUMING",
+      "safe_payload": {
+        "action": "resume_graph",
+        "status": "RUNNING"
+      },
+      "timestamp": "2026-11-30T20:09:50.106263+00:00"
+    },
+    {
+      "id": "07f2adbf-a5bb-4699-86b4-9b67bd83ddae",
+      "sequence": 6,
+      "event_type": "TASKS_DISPATCHED",
+      "safe_payload": {
+        "count": 4,
+        "status": "WAITING_TASKS"
+      },
+      "timestamp": "2026-11-30T20:09:50.165533+00:00"
+    },
+    {
+      "id": "8d836815-cf2c-473d-a043-60bdc3e92a28",
+      "sequence": 7,
+      "event_type": "TASK_COMPLETED",
+      "safe_payload": {
+        "action": "collect",
+        "worker": "EVIDENCE",
+        "attempt": 1,
+        "task_id": "865224b9-fe2d-4f0b-aa9f-93d5be573ee0"
+      },
+      "timestamp": "2026-11-30T20:09:54.698579+00:00"
+    },
+    {
+      "id": "41089598-45d9-4e64-9e81-f2d05953c6ef",
+      "sequence": 8,
+      "event_type": "TASK_COMPLETED",
+      "safe_payload": {
+        "action": "collect",
+        "worker": "EVIDENCE",
+        "attempt": 1,
+        "task_id": "5e7e6205-ea8e-4059-98c1-ccdae3d606f3"
+      },
+      "timestamp": "2026-11-30T20:09:54.846786+00:00"
+    },
+    {
+      "id": "e66b8faa-2729-407a-b4c4-3d2c2a9da21a",
+      "sequence": 9,
+      "event_type": "TASK_COMPLETED",
+      "safe_payload": {
+        "action": "collect",
+        "worker": "EVIDENCE",
+        "attempt": 1,
+        "task_id": "c98459ec-4daa-4d89-8564-ab396ddb74ec"
+      },
+      "timestamp": "2026-11-30T20:09:54.945485+00:00"
+    },
+    {
+      "id": "874f98b3-b416-4fca-be84-4673d8f264d1",
+      "sequence": 10,
+      "event_type": "TASK_COMPLETED",
+      "safe_payload": {
+        "action": "collect",
+        "worker": "EVIDENCE",
+        "attempt": 1,
+        "task_id": "5a2b51db-446e-47bb-8706-9330783f9159"
+      },
+      "timestamp": "2026-11-30T20:09:55.337496+00:00"
+    },
+    {
+      "id": "12fbb2d7-803a-4381-9326-5a60e4d7dfa7",
+      "sequence": 11,
+      "event_type": "GRAPH_RESUMED",
+      "safe_payload": {
+        "action": "resume_graph",
+        "status": "RUNNING"
+      },
+      "timestamp": "2026-11-30T20:09:55.427922+00:00"
+    },
+    {
+      "id": "bc1c59b8-1b7d-41b7-9f76-d51664e265fe",
+      "sequence": 12,
+      "event_type": "EXECUTION_RESUMING",
+      "safe_payload": {
+        "action": "resume_graph",
+        "status": "RUNNING"
+      },
+      "timestamp": "2026-11-30T20:09:55.502617+00:00"
+    },
+    {
+      "id": "a456c5eb-2783-4982-b069-855d7196aece",
+      "sequence": 13,
+      "event_type": "CANDIDATES_VERIFIED",
+      "safe_payload": {
+        "total_excluded": 5,
+        "sample_verified": [],
+        "total_editorial": 2,
+        "total_eligible_stops": 0
+      },
+      "timestamp": "2026-11-30T20:09:55.671321+00:00"
+    },
+    {
+      "id": "75f858ef-c013-45ba-908e-acc5a5eed652",
+      "sequence": 14,
+      "event_type": "TASKS_DISPATCHED",
+      "safe_payload": {
+        "count": 1,
+        "status": "WAITING_TASKS"
+      },
+      "timestamp": "2026-11-30T20:09:55.713278+00:00"
+    },
+    {
+      "id": "a3f4df22-0b5f-44f5-b01f-6e70cffbef1e",
+      "sequence": 15,
+      "event_type": "TASK_COMPLETED",
+      "safe_payload": {
+        "action": "solve",
+        "worker": "OPTIMIZER",
+        "attempt": 1,
+        "task_id": "550cfcdd-0b48-4ba1-9603-df301bd61b3b"
+      },
+      "timestamp": "2026-11-30T20:09:57.856389+00:00"
+    },
+    {
+      "id": "0df7acee-c47a-4a77-823c-4bef2f8a8d6a",
+      "sequence": 16,
+      "event_type": "GRAPH_RESUMED",
+      "safe_payload": {
+        "action": "resume_graph",
+        "status": "RUNNING"
+      },
+      "timestamp": "2026-11-30T20:09:57.906198+00:00"
+    },
+    {
+      "id": "aaa38475-8a1b-4ede-848a-78eaaa182014",
+      "sequence": 17,
+      "event_type": "EXECUTION_RESUMING",
+      "safe_payload": {
+        "action": "resume_graph",
+        "status": "RUNNING"
+      },
+      "timestamp": "2026-11-30T20:09:57.983242+00:00"
+    },
+    {
+      "id": "b5a22da7-db7c-454d-9055-5831a6f64bdb",
+      "sequence": 18,
+      "event_type": "PROPOSAL_PUBLISHED",
+      "safe_payload": {
+        "status": "ready_for_approval",
+        "trip_id": "940f4ad7-f017-41c6-a27f-dce0782c9227",
+        "route_id": "fffed66b-27fd-4b4f-a2d3-cbfddf57900f",
+        "base_version": 2,
+        "routing_status": "FEASIBLE",
+        "proposal_status": "ready_for_approval"
+      },
+      "timestamp": "2026-11-30T20:09:58.096444+00:00"
+    },
+    {
+      "id": "b8a71c45-d246-4c05-b63f-fe9f64b315a8",
+      "sequence": 19,
+      "event_type": "EXECUTION_SUCCEEDED",
+      "safe_payload": {
+        "status": "SUCCEEDED"
+      },
+      "timestamp": "2026-11-30T20:09:58.167659+00:00"
+    }
+  ],
+  "last_acknowledged_cursor": 19,
+  "metrics": {
+    "time_to_first_useful_event_ms": 406.74,
+    "longest_progress_gap_ms": 4322.39,
+    "heartbeats_count": 1,
+    "total_runtime_ms": 8790.32,
+    "events_count": 16
+  },
+  "itinerary": {
+    "status": "ready_for_approval",
+    "trip_id": "940f4ad7-f017-41c6-a27f-dce0782c9227",
+    "version": 2,
+    "route_id": "fffed66b-27fd-4b4f-a2d3-cbfddf57900f",
+    "schedule": {
+      "legs": [],
+      "stops": [
+        {
+          "name": "Mysuru, Karnataka",
+          "latitude": 12.2958,
+          "position": 0,
+          "longitude": 76.6394,
+          "window_end": null,
+          "arrival_time": "2026-11-25T03:30:00Z",
+          "hours_status": "ORIGIN",
+          "window_start": null,
+          "departure_time": "2026-11-25T03:30:00Z",
+          "is_hours_assumed": false,
+          "stay_duration_minutes": 0
+        }
+      ],
+      "is_optimal": true,
+      "total_travel_minutes": 0
+    },
+    "advisories": [],
+    "budget_lines": [
+      {
+        "basis": "intercity_transport",
+        "amount": null,
+        "category": "miscellaneous",
+        "currency": "INR",
+        "quantity": "1",
+        "estimated": false,
+        "source_ref": "routing_engine",
+        "unknown_reason": "Transport cost unknown: road routing is unavailable or infeasible"
+      },
+      {
+        "basis": "hotel_stay_unknown (1 room, 1 night)",
+        "amount": "3500.00",
+        "category": "accommodation",
+        "currency": "INR",
+        "quantity": "1",
+        "estimated": true,
+        "source_ref": "benchmark_hotel_estimate",
+        "unknown_reason": null
+      },
+      {
+        "basis": "entry_fee_Mysuru, Karnataka",
+        "amount": null,
+        "category": "activities",
+        "currency": "INR",
+        "quantity": "1",
+        "estimated": false,
+        "source_ref": "stop:Mysuru, Karnataka",
+        "unknown_reason": "Entrance fee unverified for Mysuru, Karnataka"
+      }
+    ],
+    "generated_at": "2026-11-30T20:09:58.073354+00:00",
+    "route_status": "FEASIBLE",
+    "food_research": {
+      "reason": "No usable source-backed food or dining evidence retrieved",
+      "status": "UNAVAILABLE",
+      "destinations": [
+        "Srirangapatna, Karnataka",
+        "Mandya, Karnataka"
+      ],
+      "local_dishes": [],
+      "coverage_reason": null,
+      "covered_destinations": [
+        "Srirangapatna, Karnataka",
+        "Mandya, Karnataka"
+      ],
+      "verified_dining_count": 0,
+      "dining_recommendations": [],
+      "uncovered_destinations": [],
+      "unverified_dining_count": 0
+    },
+    "budget_summary": {
+      "is_complete": false,
+      "known_total": {
+        "amount": "3500.000000",
+        "currency": "INR"
+      },
+      "unknown_count": 2,
+      "estimated_count": 1,
+      "unknown_reasons": [
+        "Transport cost unknown: road routing is unavailable or infeasible",
+        "Entrance fee unverified for Mysuru, Karnataka"
+      ]
+    },
+    "route_geometry": null,
+    "routing_status": "FEASIBLE",
+    "weather_status": "OUT_OF_FORECAST_HORIZON",
+    "advisory_status": "ADVISORY_UNKNOWN",
+    "advisory_research": {
+      "reason": "No road hazard or travel advisory evidence retrieved for route; route safety unverified",
+      "status": "ADVISORY_UNKNOWN",
+      "advisories": [],
+      "safety_notice": "Absence of travel advisories or warnings is not proof of safety; unmonitored conditions remain unverified.",
+      "expired_advisories": [],
+      "unrelated_advisories": [],
+      "checked_sources_count": 0,
+      "unverified_advisories": [],
+      "conflicting_advisories": [],
+      "authoritative_sources_count": 0
+    },
+    "discovered_places": [
+      {
+        "lat": 12.4218,
+        "lng": 76.6932,
+        "name": "Srirangapatna, Karnataka",
+        "category": "destination",
+        "latitude": 12.4218,
+        "longitude": 76.6932,
+        "confidence": 0.95,
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "is_candidate": true,
+        "stay_minutes": 180
+      },
+      {
+        "lat": 12.5242,
+        "lng": 76.8958,
+        "name": "Mandya, Karnataka",
+        "category": "destination",
+        "latitude": 12.5242,
+        "longitude": 76.8958,
+        "confidence": 0.9,
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "is_candidate": true,
+        "stay_minutes": 180
+      },
+      {
+        "lat": 22.4285,
+        "lng": 87.8712,
+        "name": "Kolaghat Express Highway Dhaba",
+        "address": "NH16, Kolaghat, West Bengal 721134",
+        "category": "restaurant",
+        "latitude": 22.4285,
+        "longitude": 87.8712,
+        "confidence": 0.95,
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "is_candidate": true,
+        "stay_minutes": 45,
+        "opening_hours": "06:00 - 23:00",
+        "price_estimate_inr": 350.0
+      },
+      {
+        "lat": 22.4691,
+        "lng": 87.9154,
+        "name": "Deulti Rural Heritage Center",
+        "address": "Samtaber, Deulti, Howrah, West Bengal 711303",
+        "category": "heritage",
+        "latitude": 22.4691,
+        "longitude": 87.9154,
+        "confidence": 0.88,
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "is_candidate": true,
+        "stay_minutes": 60,
+        "opening_hours": "09:00 - 17:30",
+        "price_estimate_inr": 50.0
+      },
+      {
+        "lat": 22.2982,
+        "lng": 87.9251,
+        "name": "Tamluk Bargabhima Temple",
+        "address": "Tamluk, Purba Medinipur, West Bengal 721636",
+        "category": "heritage",
+        "latitude": 22.2982,
+        "longitude": 87.9251,
+        "confidence": 0.92,
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "is_candidate": true,
+        "stay_minutes": 45,
+        "opening_hours": "06:00 - 12:30, 15:30 - 20:30",
+        "price_estimate_inr": 0.0
+      },
+      {
+        "lat": 22.1865,
+        "lng": 87.9892,
+        "name": "Mahishadal Rajbari Palace",
+        "address": "Mahishadal, Purba Medinipur, West Bengal 721628",
+        "category": "heritage",
+        "latitude": 22.1865,
+        "longitude": 87.9892,
+        "confidence": 0.85,
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "is_candidate": true,
+        "stay_minutes": 90,
+        "opening_hours": "10:00 - 17:00",
+        "price_estimate_inr": 100.0
+      },
+      {
+        "lat": 21.6264,
+        "lng": 87.5093,
+        "name": "Digha Sea Beach Promenade",
+        "address": "Old Digha, Purba Medinipur, West Bengal 721428",
+        "category": "nature",
+        "latitude": 21.6264,
+        "longitude": 87.5093,
+        "confidence": 0.98,
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "is_candidate": true,
+        "stay_minutes": 120,
+        "opening_hours": "Open 24 hours",
+        "price_estimate_inr": 0.0
+      }
+    ],
+    "research_coverage": {
+      "coverage_reason": null,
+      "covered_destinations": [
+        "Srirangapatna, Karnataka",
+        "Mandya, Karnataka"
+      ],
+      "skipped_research_areas": [
+        {
+          "area": "advisory",
+          "reason": "Skipped advisory fetch: fetch failure (empty extraction).",
+          "purpose": "advisory"
+        },
+        {
+          "area": "dining",
+          "reason": "Skipped dining fetch: fetch failure (empty extraction).",
+          "purpose": "dining"
+        },
+        {
+          "area": "hours",
+          "reason": "Skipped hours fetch: fetch failure (empty extraction).",
+          "purpose": "hours"
+        },
+        {
+          "area": "attractions",
+          "reason": "Skipped attractions fetch: fetch failure (empty extraction).",
+          "purpose": "attractions"
+        }
+      ],
+      "uncovered_destinations": []
+    },
+    "route_diagnostics": [],
+    "weather_advisories": [
+      {
+        "is_day": true,
+        "latitude": 12.2958,
+        "condition": "unknown",
+        "longitude": 76.6394,
+        "stop_name": "Mysuru, Karnataka",
+        "attribution": "Weather data by Open Meteo.com",
+        "diagnostics": {
+          "reason": "Requested date (2026-11-25) is in the past. Live forecast models only provide current and forward looking predictions.",
+          "status": "OUT_OF_FORECAST_HORIZON",
+          "target_date": "2026-11-25"
+        },
+        "ghat_caution": null,
+        "monsoon_risk": "unknown",
+        "weather_code": null,
+        "forecast_time": null,
+        "overall_caution": "Requested stops are beyond the 16 day meteorological forecast horizon. Live forecasts are unavailable; check back closer to departure for live conditions. Historical averages are not presented as live forecasts.",
+        "humidity_percent": null,
+        "precipitation_mm": null,
+        "temperature_celsius": null,
+        "precipitation_probability": null,
+        "apparent_temperature_celsius": null
+      }
+    ],
+    "deferred_candidates": [],
+    "excluded_candidates": [
+      {
+        "point": {
+          "lat": 22.4285,
+          "lng": 87.8712
+        },
+        "category": "restaurant",
+        "place_id": null,
+        "provenance": {
+          "source": "llm_proposal",
+          "identity": {
+            "name": "Kolaghat Express Highway Dhaba",
+            "point": {
+              "lat": 22.4285,
+              "lng": 87.8712
+            },
+            "category": "restaurant"
+          },
+          "owner_id": "faf5f853-a225-45df-b4a4-dea4864d33a2",
+          "source_urls": [],
+          "uncertainty": "EDITORIAL_DISCOVERY",
+          "execution_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+          "retrieval_time": null,
+          "conflicting_details": [],
+          "unavailable_details": [
+            "corridor_validation_failed"
+          ],
+          "brief_corridor_validated": false
+        },
+        "window_end": null,
+        "diagnostics": {
+          "corridor_status": "OUTSIDE_CORRIDOR",
+          "rejection_reason": "Candidate distance (1601.0km) exceeds maximum corridor boundary (100.0km). Discarded."
+        },
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "hours_status": "UNKNOWN",
+        "is_candidate": true,
+        "primary_name": "Kolaghat Express Highway Dhaba",
+        "window_start": null,
+        "hours_details": {},
+        "is_must_visit": false,
+        "existence_status": "UNVERIFIED",
+        "is_hours_assumed": false,
+        "price_estimate_inr": null,
+        "corridor_distance_km": 1601.0,
+        "suggested_stay_minutes": 45
+      },
+      {
+        "point": {
+          "lat": 22.4691,
+          "lng": 87.9154
+        },
+        "category": "heritage",
+        "place_id": null,
+        "provenance": {
+          "source": "llm_proposal",
+          "identity": {
+            "name": "Deulti Rural Heritage Center",
+            "point": {
+              "lat": 22.4691,
+              "lng": 87.9154
+            },
+            "category": "heritage"
+          },
+          "owner_id": "faf5f853-a225-45df-b4a4-dea4864d33a2",
+          "source_urls": [],
+          "uncertainty": "EDITORIAL_DISCOVERY",
+          "execution_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+          "retrieval_time": null,
+          "conflicting_details": [],
+          "unavailable_details": [
+            "corridor_validation_failed"
+          ],
+          "brief_corridor_validated": false
+        },
+        "window_end": null,
+        "diagnostics": {
+          "corridor_status": "OUTSIDE_CORRIDOR",
+          "rejection_reason": "Candidate distance (1607.4km) exceeds maximum corridor boundary (100.0km). Discarded."
+        },
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "hours_status": "UNKNOWN",
+        "is_candidate": true,
+        "primary_name": "Deulti Rural Heritage Center",
+        "window_start": null,
+        "hours_details": {},
+        "is_must_visit": false,
+        "existence_status": "UNVERIFIED",
+        "is_hours_assumed": false,
+        "price_estimate_inr": null,
+        "corridor_distance_km": 1607.39,
+        "suggested_stay_minutes": 60
+      },
+      {
+        "point": {
+          "lat": 22.2982,
+          "lng": 87.9251
+        },
+        "category": "heritage",
+        "place_id": null,
+        "provenance": {
+          "source": "llm_proposal",
+          "identity": {
+            "name": "Tamluk Bargabhima Temple",
+            "point": {
+              "lat": 22.2982,
+              "lng": 87.9251
+            },
+            "category": "heritage"
+          },
+          "owner_id": "faf5f853-a225-45df-b4a4-dea4864d33a2",
+          "source_urls": [],
+          "uncertainty": "EDITORIAL_DISCOVERY",
+          "execution_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+          "retrieval_time": null,
+          "conflicting_details": [],
+          "unavailable_details": [
+            "corridor_validation_failed"
+          ],
+          "brief_corridor_validated": false
+        },
+        "window_end": null,
+        "diagnostics": {
+          "corridor_status": "OUTSIDE_CORRIDOR",
+          "rejection_reason": "Candidate distance (1595.6km) exceeds maximum corridor boundary (100.0km). Discarded."
+        },
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "hours_status": "UNKNOWN",
+        "is_candidate": true,
+        "primary_name": "Tamluk Bargabhima Temple",
+        "window_start": null,
+        "hours_details": {},
+        "is_must_visit": false,
+        "existence_status": "UNVERIFIED",
+        "is_hours_assumed": false,
+        "price_estimate_inr": null,
+        "corridor_distance_km": 1595.58,
+        "suggested_stay_minutes": 45
+      },
+      {
+        "point": {
+          "lat": 22.1865,
+          "lng": 87.9892
+        },
+        "category": "heritage",
+        "place_id": null,
+        "provenance": {
+          "source": "llm_proposal",
+          "identity": {
+            "name": "Mahishadal Rajbari Palace",
+            "point": {
+              "lat": 22.1865,
+              "lng": 87.9892
+            },
+            "category": "heritage"
+          },
+          "owner_id": "faf5f853-a225-45df-b4a4-dea4864d33a2",
+          "source_urls": [],
+          "uncertainty": "EDITORIAL_DISCOVERY",
+          "execution_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+          "retrieval_time": null,
+          "conflicting_details": [],
+          "unavailable_details": [
+            "corridor_validation_failed"
+          ],
+          "brief_corridor_validated": false
+        },
+        "window_end": null,
+        "diagnostics": {
+          "corridor_status": "OUTSIDE_CORRIDOR",
+          "rejection_reason": "Candidate distance (1592.4km) exceeds maximum corridor boundary (100.0km). Discarded."
+        },
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "hours_status": "UNKNOWN",
+        "is_candidate": true,
+        "primary_name": "Mahishadal Rajbari Palace",
+        "window_start": null,
+        "hours_details": {},
+        "is_must_visit": false,
+        "existence_status": "UNVERIFIED",
+        "is_hours_assumed": false,
+        "price_estimate_inr": null,
+        "corridor_distance_km": 1592.45,
+        "suggested_stay_minutes": 90
+      },
+      {
+        "point": {
+          "lat": 21.6264,
+          "lng": 87.5093
+        },
+        "category": "nature",
+        "place_id": null,
+        "provenance": {
+          "source": "llm_proposal",
+          "identity": {
+            "name": "Digha Sea Beach Promenade",
+            "point": {
+              "lat": 21.6264,
+              "lng": 87.5093
+            },
+            "category": "nature"
+          },
+          "owner_id": "faf5f853-a225-45df-b4a4-dea4864d33a2",
+          "source_urls": [],
+          "uncertainty": "EDITORIAL_DISCOVERY",
+          "execution_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+          "retrieval_time": null,
+          "conflicting_details": [],
+          "unavailable_details": [
+            "corridor_validation_failed"
+          ],
+          "brief_corridor_validated": false
+        },
+        "window_end": null,
+        "diagnostics": {
+          "corridor_status": "OUTSIDE_CORRIDOR",
+          "rejection_reason": "Candidate distance (1514.4km) exceeds maximum corridor boundary (100.0km). Discarded."
+        },
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "hours_status": "UNKNOWN",
+        "is_candidate": true,
+        "primary_name": "Digha Sea Beach Promenade",
+        "window_start": null,
+        "hours_details": {},
+        "is_must_visit": false,
+        "existence_status": "UNVERIFIED",
+        "is_hours_assumed": false,
+        "price_estimate_inr": null,
+        "corridor_distance_km": 1514.38,
+        "suggested_stay_minutes": 120
+      }
+    ],
+    "attractions_research": [],
+    "must_visit_conflicts": [],
+    "provider_diagnostics": {
+      "llm": {
+        "model_id": null,
+        "provider": "fixture",
+        "client_class": "FixtureLlmClient"
+      },
+      "weather": {
+        "provider": "fixture",
+        "attribution": "Weather data by Open Meteo.com",
+        "ghat_caution": null,
+        "overall_caution": "Requested stops are beyond the 16 day meteorological forecast horizon. Live forecasts are unavailable; check back closer to departure for live conditions. Historical averages are not presented as live forecasts.",
+        "licensing_status": "non_commercial",
+        "horizon_check_failed": true,
+        "forecast_horizon_days": 16,
+        "is_commercial_licensed": false
+      }
+    },
+    "validated_candidates": [
+      {
+        "point": {
+          "lat": 12.4218,
+          "lng": 76.6932
+        },
+        "category": "destination",
+        "place_id": "230eb908-7613-4b56-a4fb-d9c49beb2ce8",
+        "provenance": {
+          "source": "llm_proposal",
+          "identity": {
+            "name": "Srirangapatna, Karnataka",
+            "point": {
+              "lat": 12.4218,
+              "lng": 76.6932
+            },
+            "category": "destination"
+          },
+          "owner_id": "faf5f853-a225-45df-b4a4-dea4864d33a2",
+          "source_urls": [],
+          "uncertainty": "EDITORIAL_DISCOVERY",
+          "execution_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+          "retrieval_time": null,
+          "conflicting_details": [],
+          "unavailable_details": [
+            "existence_unverified"
+          ],
+          "brief_corridor_validated": true
+        },
+        "window_end": null,
+        "diagnostics": {
+          "corridor_note": "Candidate within corridor bounds (0.0km <= 100.0km). Coordinate match alone does not prove existence.",
+          "corridor_status": "WITHIN_CORRIDOR",
+          "provenance_note": "Candidate registered with editorial uncertainty; existence requires corroborating evidence",
+          "corridor_distance_km": 0.0
+        },
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "hours_status": "UNKNOWN",
+        "is_candidate": true,
+        "primary_name": "Srirangapatna, Karnataka",
+        "window_start": null,
+        "hours_details": {},
+        "is_must_visit": false,
+        "existence_status": "UNVERIFIED",
+        "is_hours_assumed": false,
+        "price_estimate_inr": null,
+        "corridor_distance_km": 0.0,
+        "suggested_stay_minutes": 180
+      },
+      {
+        "point": {
+          "lat": 12.5242,
+          "lng": 76.8958
+        },
+        "category": "destination",
+        "place_id": "736a1432-2932-4678-b721-ca7dc26e3d16",
+        "provenance": {
+          "source": "llm_proposal",
+          "identity": {
+            "name": "Mandya, Karnataka",
+            "point": {
+              "lat": 12.5242,
+              "lng": 76.8958
+            },
+            "category": "destination"
+          },
+          "owner_id": "faf5f853-a225-45df-b4a4-dea4864d33a2",
+          "source_urls": [],
+          "uncertainty": "EDITORIAL_DISCOVERY",
+          "execution_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+          "retrieval_time": null,
+          "conflicting_details": [],
+          "unavailable_details": [
+            "existence_unverified"
+          ],
+          "brief_corridor_validated": true
+        },
+        "window_end": null,
+        "diagnostics": {
+          "corridor_note": "Candidate within corridor bounds (0.0km <= 100.0km). Coordinate match alone does not prove existence.",
+          "corridor_status": "WITHIN_CORRIDOR",
+          "provenance_note": "Candidate registered with editorial uncertainty; existence requires corroborating evidence",
+          "corridor_distance_km": 0.0
+        },
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "hours_status": "UNKNOWN",
+        "is_candidate": true,
+        "primary_name": "Mandya, Karnataka",
+        "window_start": null,
+        "hours_details": {},
+        "is_must_visit": false,
+        "existence_status": "UNVERIFIED",
+        "is_hours_assumed": false,
+        "price_estimate_inr": null,
+        "corridor_distance_km": 0.0,
+        "suggested_stay_minutes": 180
+      }
+    ],
+    "hidden_place_research": {
+      "reason": "No usable source-backed hidden-place evidence retrieved",
+      "status": "UNAVAILABLE",
+      "coverage_reason": "Hidden-place research is scoped to primary destination (Srirangapatna, Karnataka). Uncovered destinations: Mandya, Karnataka.",
+      "primary_destination": "Srirangapatna, Karnataka",
+      "covered_destinations": [
+        "Srirangapatna, Karnataka"
+      ],
+      "restricted_or_closed": [],
+      "unverified_candidates": [],
+      "skipped_research_areas": [
+        {
+          "area": "advisory",
+          "reason": "Skipped advisory fetch: fetch failure (empty extraction).",
+          "purpose": "advisory"
+        },
+        {
+          "area": "dining",
+          "reason": "Skipped dining fetch: fetch failure (empty extraction).",
+          "purpose": "dining"
+        },
+        {
+          "area": "hours",
+          "reason": "Skipped hours fetch: fetch failure (empty extraction).",
+          "purpose": "hours"
+        },
+        {
+          "area": "attractions",
+          "reason": "Skipped attractions fetch: fetch failure (empty extraction).",
+          "purpose": "attractions"
+        }
+      ],
+      "uncovered_destinations": [
+        "Mandya, Karnataka"
+      ],
+      "verified_optional_stops": []
+    },
+    "accommodation_research": {
+      "reason": "No usable source-backed accommodation evidence retrieved",
+      "status": "UNAVAILABLE",
+      "pricing_notice": "All rates are indicative search estimates from web aggregators. Verified date specific offers, live room availability, and booking confirmations are not included.",
+      "verified_offers": [],
+      "indicative_options": [],
+      "availability_status": "PRICE_UNAVAILABLE",
+      "cheapest_claim_guarantee": "No cheapest hotel claims are asserted; search rates represent indicative pricing without live supplier confirmation."
+    },
+    "editorial_recommendations": [
+      {
+        "point": {
+          "lat": 12.4218,
+          "lng": 76.6932
+        },
+        "category": "destination",
+        "place_id": "230eb908-7613-4b56-a4fb-d9c49beb2ce8",
+        "provenance": {
+          "source": "llm_proposal",
+          "identity": {
+            "name": "Srirangapatna, Karnataka",
+            "point": {
+              "lat": 12.4218,
+              "lng": 76.6932
+            },
+            "category": "destination"
+          },
+          "owner_id": "faf5f853-a225-45df-b4a4-dea4864d33a2",
+          "source_urls": [],
+          "uncertainty": "EDITORIAL_DISCOVERY",
+          "execution_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+          "retrieval_time": null,
+          "conflicting_details": [],
+          "unavailable_details": [
+            "existence_unverified"
+          ],
+          "brief_corridor_validated": true
+        },
+        "window_end": null,
+        "diagnostics": {
+          "corridor_note": "Candidate within corridor bounds (0.0km <= 100.0km). Coordinate match alone does not prove existence.",
+          "evidence_note": "No supporting source observations or verified claims exist. Candidate place preserved only as editorial recommendation.",
+          "corridor_status": "WITHIN_CORRIDOR",
+          "provenance_note": "Candidate registered with editorial uncertainty; existence requires corroborating evidence",
+          "corridor_distance_km": 0.0,
+          "existence_verification": "UNVERIFIED"
+        },
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "hours_status": "UNKNOWN",
+        "is_candidate": true,
+        "primary_name": "Srirangapatna, Karnataka",
+        "window_start": null,
+        "hours_details": {},
+        "is_must_visit": false,
+        "existence_status": "UNVERIFIED",
+        "is_hours_assumed": false,
+        "price_estimate_inr": null,
+        "corridor_distance_km": 0.0,
+        "suggested_stay_minutes": 180
+      },
+      {
+        "point": {
+          "lat": 12.5242,
+          "lng": 76.8958
+        },
+        "category": "destination",
+        "place_id": "736a1432-2932-4678-b721-ca7dc26e3d16",
+        "provenance": {
+          "source": "llm_proposal",
+          "identity": {
+            "name": "Mandya, Karnataka",
+            "point": {
+              "lat": 12.5242,
+              "lng": 76.8958
+            },
+            "category": "destination"
+          },
+          "owner_id": "faf5f853-a225-45df-b4a4-dea4864d33a2",
+          "source_urls": [],
+          "uncertainty": "EDITORIAL_DISCOVERY",
+          "execution_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+          "retrieval_time": null,
+          "conflicting_details": [],
+          "unavailable_details": [
+            "existence_unverified"
+          ],
+          "brief_corridor_validated": true
+        },
+        "window_end": null,
+        "diagnostics": {
+          "corridor_note": "Candidate within corridor bounds (0.0km <= 100.0km). Coordinate match alone does not prove existence.",
+          "evidence_note": "No supporting source observations or verified claims exist. Candidate place preserved only as editorial recommendation.",
+          "corridor_status": "WITHIN_CORRIDOR",
+          "provenance_note": "Candidate registered with editorial uncertainty; existence requires corroborating evidence",
+          "corridor_distance_km": 0.0,
+          "existence_verification": "UNVERIFIED"
+        },
+        "uncertainty": "EDITORIAL_DISCOVERY",
+        "hours_status": "UNKNOWN",
+        "is_candidate": true,
+        "primary_name": "Mandya, Karnataka",
+        "window_start": null,
+        "hours_details": {},
+        "is_must_visit": false,
+        "existence_status": "UNVERIFIED",
+        "is_hours_assumed": false,
+        "price_estimate_inr": null,
+        "corridor_distance_km": 0.0,
+        "suggested_stay_minutes": 180
+      }
+    ]
+  },
+  "provider_modes": {
+    "llm": "fixture",
+    "weather": "fixture",
+    "search": "fixture",
+    "routing": "live_valhalla"
+  },
+  "artifact_classification": "mixed",
+  "completed_at": "2026-11-30T20:09:58.514069+00:00"
+}

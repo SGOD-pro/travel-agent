@@ -370,3 +370,118 @@ Previous verification reports for Slices 1 through 6 proved contract compliance,
     5. `infeasible_replan`: Replanned route with `status: INFEASIBLE`, `solver_status: INFEASIBLE`, `parent_route_id`, 0 fabricated legs, and diagnostic warning.
   - Verified HITL resume contract: `POST /api/v1/jobs/{job_id}/responses` with body `{"question_id": "...", "expected_context_version": 1, "answer": {"start_date": "...", "end_date": "..."}}`.
   - Artifact: `frontend_handoff_payloads.json`.
+
+### Slice 1 Durable Progress Streaming Verification at ba18fb3f (2026-11-30)
+- **Tested Commit**: `ba18fb3f4da80f55ccd25a9fbc0a6589a663a219` (`main`, pre-existing `backend/scripts/rerouting_verification_result.json` modification preserved).
+- **Owner Scoped Cursor Reader and Monotonic Locking**:
+  - Sequence allocation isolation: `record_job_event` acquires a PostgreSQL transaction scoped advisory lock on `hashtext('job_events:' || :exec_id)` before calculating `COALESCE(MAX(sequence), 0) + 1`. Resolves concurrency cleanly without inverted row lock order deadlocks against worker fencing or root table locking.
+  - Tenant isolation: Mismatched owner reading timeline events raises `ExecutionOwnerMismatchError` on both `get_job_events` and `JobEventCursorReader`.
+  - Rollback invisibility: Speculative probe events recorded in rolled back transactions are completely invisible to readers.
+  - Monotonic pagination: 12 events paginated across limit=5 return clean pages and monotonic sequence cursors.
+  - Terminal attach: Attaching to an already completed execution with cursor at end cleanly exits without blocking; attaching with cursor 0 replays history to terminal event and cleanly exits.
+  - Automated suite: 7 integration tests pass in 2.67s in `tests/integration/test_durable_progress_streaming.py`. PASS.
+- **Direct Python Runner Pause and Resume Flow**:
+  - Phase 1 pause on question: `uv run python scripts/run_hitl_pipeline.py --stop-at-question` ingests incomplete brief, streams milestones, pauses safely at `WAITING_USER`, displays question prompt and validation rules, prints resume command with last acknowledged cursor 3, and saves artifact. PASS.
+  - Phase 2 resume on same execution: `uv run python scripts/run_hitl_pipeline.py --resume 1fd6757b-2446-4bc9-bbb7-1b52cd78334d --cursor 3 --non-interactive` reopens execution, submits date range answer (2026-11-25 to 2026-11-26), streams progress milestones, drains past `PROPOSAL_PUBLISHED` (sequence 15) through `EXECUTION_SUCCEEDED` (sequence 16), and outputs a feasible 7 stop itinerary. PASS.
+  - Zero duplicate replay: Reconnected reader resumes from cursor 3 with zero duplicate events yielded. PASS.
+  - Genuine milestone streaming: Streams `TASK_CLAIMED`, `EVIDENCE_RESEARCH_STARTED`, `CANDIDATES_VERIFIED` (emitted only after evidence gate commits), `ROUTE_OPTIMIZING`, and `PROPOSAL_PUBLISHED`. PASS.
+  - Separate metrics: First useful event 428.12 ms, longest progress gap 14,109.41 ms, 6 heartbeats counted separately during worker solving without resetting silent gap, total runtime 26,403.66 ms. PASS.
+  - Relay restart recovery versus independent workers: Confirmed that halting in process relay leaves claimed tasks recoverable by `TaskRecoveryService.recover_expired_leases`, and independent workers can complete out of process and reconcile cleanly into the execution graph upon relay restart. PASS.
+- **Verification Commands and Output**:
+  - `cd backend && PYTHONPATH=src uv run pytest tests/integration/test_durable_progress_streaming.py tests/integration/test_hitl_pipeline.py -v`: 19 passed in 17.31s. PASS.
+  - `cd backend && uv run ruff check src/functions/orchestrator/execution/job_events.py src/functions/orchestrator/graphs/trip_planner/graph.py scripts/run_hitl_pipeline.py tests/integration/test_durable_progress_streaming.py`: all checks passed (0 issues). PASS.
+  - `cd backend && uv run mypy src/functions/orchestrator/execution/job_events.py src/functions/orchestrator/graphs/trip_planner/graph.py scripts/run_hitl_pipeline.py tests/integration/test_durable_progress_streaming.py`: clean (0 errors across 4 source files). PASS.
+
+### Slice 2 Parallel Research and Bounded Worker Coordination Verification at ba18fb3f (2026-11-30)
+- **Tested Commit**: `ba18fb3f4da80f55ccd25a9fbc0a6589a663a219` (`main`, pre existing uncommitted work preserved).
+- **Parallel Fan Out and Bounded Join Coordination**:
+  - Independent task partitioning: Dispatches research concurrently into required (`attractions_hours`) and optional slices (`dining`, `lodging`, `advisory`, `hidden_places`, `corridor_weather`).
+  - Explicit join barrier: Bounded join scans and resumes immediately when required tasks are completed and optional bounded wait expires, recording `missing_research_results`, `coverage_gap`, and `skipped_research_areas`.
+  - Fail closed on required worker: Any required task failure halts execution immediately as `FAILED`.
+  - Safe late completion and duplicate delivery: Late completions for optional workers apply cleanly without restarting solver or mutating proposal. Duplicate delivery is idempotent.
+  - Concurrent execution overlap proof: Verified via task execution timestamps (`started_at`, `ended_at`) that workers overlap execution concurrently.
+  - Automated suite: 7 integration tests pass in 3.04s in `tests/integration/test_parallel_research_coordination.py`. PASS.
+- **Tracked Fixes**:
+  - Regional dining classification: Extended `_classify_candidate_category` and place extraction with Indian food keywords (`wharf`, `kitchen`, `canteen`, `bar`, `pub`, `grill`, `diner`, `food`, `dining`, `cuisine`, `seafood`, `pizzeria`, `steakhouse`, `brewhouse`, `brewery`, `sweets`, `sweet mart`, `coffee`, `thali`, `biryani`, `dosa`, `chaat`, `bhojanalaya`, `mess`, `bhavan`), inspecting both name and notes to prevent dining venues from misentering driving schedules as sightseeing stops.
+  - Hyderabad multi stop fallback probe budget: Local destination cluster legs under 50 km are marked `is_local_cluster_leg=True` and bypass debiting the route fallback probe budget, while inter city transit legs reserve up to the increased cap of 6 fallback attempts.
+- **Before and After Direct Python Benchmark Comparison**:
+  - Same brief: Mysuru Heritage and Cultural Journey (Mysuru to Srirangapatna and Mandya).
+  - Slice 1 (Sequential, single worker):
+    - First useful event: 428.12 ms
+    - Silent gap: 14,109.41 ms
+    - Total runtime: 26,403.66 ms
+    - Dispatched tasks: 1 search task, 1 route task
+  - Slice 2 (Parallel research fan out):
+    - First useful event: 401.43 ms
+    - Silent gap: 5,911.01 ms
+    - Total runtime: 8,804.48 ms (66.6% runtime reduction)
+    - Dispatched tasks: 4 concurrent research tasks, 1 route task
+    - Research overlap: 4 research tasks executed concurrently in parallel outbox relay
+- **Verification Commands and Output**:
+### Slice 2 Budget and Advisory Regressions Closure Verification at ba18fb3f (2026-12-01)
+- **Tested Commit**: `ba18fb3f4da80f55ccd25a9fbc0a6589a663a219` (`main`, pre existing uncommitted work preserved).
+- **Durable Three Attempt Fallback Cap Restoration**:
+  - Restored default and max fallback probe cap to 3 attempts in `backend/src/functions/orchestrator/execution/budget.py` and `backend/src/functions/route_optimizer/service.py`.
+  - Intercity transit legs (> 50 km) debit the fallback budget; attempt 4 is blocked under lease fencing with HTTP 429 (`limit of 3 attempts per execution reached`) with zero outbound network calls.
+  - Re verified redelivery across crash recovery and retries in `test_valhalla_fallback_durable_cap.py` with all 4 tests passing.
+- **Bounded Local Cluster Hydration and Lease Fencing**:
+  - Local destination cluster legs under 50 km bypass debiting the 3 attempt fallback budget while strictly enforcing active execution status, valid lease token matching, non expired lease expiry, and non exceeded deadlines.
+  - Calls are bounded by route leg count and tracked under `execution.budget['local_hydration']['calls']`.
+  - Rejection on lease violation raises `LeaseFencingError`.
+- **Advisory Join and Optimizer Dispatch Closure Filtering**:
+  - `ClosureAvoidanceService.extract_valhalla_exclude_polygons` accepts `departure_time` and filters out expired closures whose `effective_end` is before departure.
+  - Active verified road closure intersecting remaining travel window generates Valhalla exclude polygon and constrains route solving.
+  - Expired, unverified (`is_verified=False`), or non road closure restrictions do not become exclusion polygons.
+  - Missing, timed out, expired, or unverified advisory research in proposal synthesis produces `ADVISORY_UNKNOWN`.
+- **Before and After Benchmark Comparison**:
+  - Same brief: Mysuru Heritage and Cultural Journey (Mysuru to Srirangapatna and Mandya).
+  - Slice 1 baseline (Sequential, single worker):
+    - First useful event: 428.12 ms
+    - Silent gap: 14,109.41 ms
+    - Total runtime: 26,403.66 ms
+    - Dispatched tasks: 1 search task, 1 route task
+  - Slice 2 regression closure (Parallel research fan out + 3 attempt cap + advisory join):
+    - First useful event: 242.10 ms
+    - Silent gap: 4,533.05 ms
+    - Total runtime: 8,100.87 ms (69.3% runtime reduction vs Slice 1)
+    - Time to route dispatch: 5,646.49 ms
+    - Optimizer solve duration: 2,143.11 ms
+    - Dispatched tasks: 4 concurrent research tasks, 1 route task
+    - Provider calls: Fixture search and weather, local Valhalla on port 8003
+    - Evidence coverage: 4 research slices, candidate places registered, dining venues categorized
+    - Route outcome: `route_status: FEASIBLE` with Valhalla GeoJSON geometry
+- **Verification Commands and Output**:
+  - `cd backend && uv run pytest tests/integration/test_durable_progress_streaming.py tests/integration/test_hitl_pipeline.py tests/integration/test_parallel_research_coordination.py tests/integration/test_valhalla_fallback_durable_cap.py -v`: 34 passed in 34.15s. PASS.
+  - `cd backend && uv run ruff check src/functions/orchestrator/graphs/trip_planner/graph.py src/functions/orchestrator/evidence/place_extraction.py src/functions/orchestrator/execution/reconciliation.py src/functions/orchestrator/execution/budget.py src/functions/route_optimizer/service.py src/functions/route_optimizer/closures.py src/functions/evidence_collector/fixtures.py scripts/run_hitl_pipeline.py tests/integration/test_parallel_research_coordination.py tests/integration/test_durable_progress_streaming.py tests/integration/test_valhalla_fallback_durable_cap.py`: clean (0 issues). PASS.
+  - `cd backend && uv run mypy --explicit-package-bases src/functions/orchestrator/evidence/place_extraction.py src/functions/orchestrator/execution/reconciliation.py src/functions/orchestrator/execution/budget.py src/functions/route_optimizer/service.py src/functions/route_optimizer/closures.py src/functions/evidence_collector/fixtures.py scripts/run_hitl_pipeline.py tests/integration/test_parallel_research_coordination.py`: clean (0 issues across 8 source files). PASS.
+
+### Slice 3 Event Triggered Route Replanning Verification at ba18fb3f (2026-12-01)
+- **Tested Commit**: `ba18fb3f4da80f55ccd25a9fbc0a6589a663a219` (`main`, pre existing uncommitted work preserved).
+- **Typed Restriction Event and Spatiotemporal Route Matching**:
+  - Authority verification: Evaluates `is_verified=True` and authority domain provenance. Unverified notices reject safely as `UNVERIFIED_AUTHORITY`.
+  - Freshness check: Notices with `effective_end` before current time reject as `EXPIRED_NOTICE`. Stale notices published over 24 hours ago reject as `STALE_NOTICE`.
+  - Vehicle mode filtering: Compares `applicable_modes` with route transport mode. Unmatched vehicle modes reject as `VEHICLE_MODE_NOT_APPLICABLE`.
+  - Route version conflict rejection: Evaluates `expected_route_version` against route version. Older route versions reject as `ROUTE_VERSION_MISMATCH`.
+  - Uncompleted leg spatiotemporal intersection: Partitions completed stops and historical legs, evaluating spatial polygon intersection only against remaining uncompleted legs.
+  - Expiry before arrival handling: Verified active notices that end before the traveler departs the affected leg reject safely as `EXPIRED_BEFORE_ARRIVAL`.
+  - Unrelated notice handling: Notices outside the remaining route geometry reject safely as `UNRELATED_GEOMETRY`.
+- **Detour Proposal and Human in the Loop Approval**:
+  - Idempotent event processing: Duplicate delivery of identical `event_id` is idempotent with status `DUPLICATE_DELIVERY` and zero duplicate candidate routes created.
+  - Inescapable closure handling: When road closure blocks access to mandatory stops with no valid detour, candidate route persists with status `INFEASIBLE`, zero legs, and dropped stops marked with closure reason, without inventing unreached route legs.
+  - Proposal posting: Detours exceeding threshold or requiring approval stage `TravelerQuestionModel` with choice options (APPROVE, REJECT).
+  - Detour approval: Traveler approval activates the candidate route in `TripModel.current_route_id`, advances version, and marks execution `SUCCEEDED`.
+  - Detour rejection: Traveler rejection preserves the original baseline route as active in `TripModel.current_route_id`.
+  - Milestone emission through Slice 1 reader: Emits `RESTRICTION_DETECTED`, `REPLAN_STARTED`, `REPLAN_PROPOSED`, `QUESTION_ASKED`, `QUESTION_ANSWERED`, `ROUTE_REPLANNED`, and `EXECUTION_SUCCEEDED`.
+- **Direct Python Trace Artifact**:
+  - Saved to `backend/scripts/event_replan_trace_result.json`.
+  - Detection delay: 900,000.0 ms (15.0 minutes).
+  - Computation time: 10,034.2 ms.
+  - Parent route ID: `315ef629-9afa-46e1-93b4-3fa8eb3e5d8b` -> Candidate route ID: `994c46d1-6649-4270-81ef-48ba102a0946`.
+  - Active route after approval: `994c46d1-6649-4270-81ef-48ba102a0946` (version 2).
+  - Streamed milestones: 7 events drained past proposal publication and execution success.
+- **Verification Commands and Output**:
+  - `cd backend && TEST_DATABASE_URL=$ACCEPTANCE_DATABASE_URL uv run pytest tests/integration/test_event_triggered_replanning.py -v`: 8 passed in 42.77s. PASS.
+  - `cd backend && TEST_DATABASE_URL=$ACCEPTANCE_DATABASE_URL uv run pytest tests/integration/test_durable_progress_streaming.py tests/integration/test_hitl_pipeline.py tests/integration/test_parallel_research_coordination.py tests/integration/test_valhalla_fallback_durable_cap.py tests/integration/test_event_triggered_replanning.py -v`: 42 passed in 77.01s. PASS.
+  - `cd backend && uv run python scripts/run_event_replan_trace.py`: trace generated cleanly with exit code 0. PASS.
+  - `cd backend && uv run ruff check src/contracts/routing.py src/functions/route_optimizer/closures.py src/functions/route_optimizer/event_replan.py src/functions/route_optimizer/replan.py tests/integration/test_event_triggered_replanning.py scripts/run_event_replan_trace.py`: all checks passed (0 issues). PASS.
+  - `cd backend && uv run mypy src/contracts/routing.py src/functions/route_optimizer/closures.py src/functions/route_optimizer/event_replan.py src/functions/route_optimizer/replan.py tests/integration/test_event_triggered_replanning.py scripts/run_event_replan_trace.py`: clean (0 issues across 6 source files). PASS.

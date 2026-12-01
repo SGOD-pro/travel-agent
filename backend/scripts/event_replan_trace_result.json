@@ -1,0 +1,121 @@
+{
+  "verified_at": "2026-11-30T23:57:05.549365+00:00",
+  "tested_git_sha": "ba18fb3f4da80f55ccd25a9fbc0a6589a663a219",
+  "workflow": "EVENT_TRIGGERED_ROUTE_REPLANNING",
+  "restriction_event": {
+    "event_id": "f71b40b6-7e8d-42e5-8cb1-42de8b66e932",
+    "restriction_type": "ROAD_CLOSURE",
+    "authority_domain": "traffic.wb.gov.in",
+    "published_at": "2026-10-24T10:15:00+00:00",
+    "effective_start": "2026-10-24T10:00:00+00:00",
+    "effective_end": "2026-10-24T13:30:00+00:00",
+    "event_evaluation_time": "2026-10-24T10:30:00+00:00"
+  },
+  "replan_metrics": {
+    "detection_delay_ms": 900000.0,
+    "computation_time_ms": 10034.237789004692,
+    "is_applicable": true,
+    "status": "WAITING_USER",
+    "parent_route_id": "315ef629-9afa-46e1-93b4-3fa8eb3e5d8b",
+    "candidate_route_id": "994c46d1-6649-4270-81ef-48ba102a0946",
+    "question_id": "1662e101-8732-4028-ae0a-04fecd913470"
+  },
+  "hitl_approval": {
+    "decision": "APPROVE",
+    "approval_status": "APPROVED",
+    "active_route_id": "994c46d1-6649-4270-81ef-48ba102a0946",
+    "active_route_version": 2
+  },
+  "streamed_milestones_count": 7,
+  "streamed_events": [
+    {
+      "event_type": "RESTRICTION_DETECTED",
+      "sequence": 1,
+      "timestamp": "2026-11-30T23:56:55.257294+00:00",
+      "safe_payload": {
+        "claim_id": null,
+        "event_id": "f71b40b6-7e8d-42e5-8cb1-42de8b66e932",
+        "affected_leg_to": "Howrah Station",
+        "restriction_type": "ROAD_CLOSURE",
+        "affected_leg_from": "Indian Museum",
+        "estimated_arrival": "2026-10-24T10:30:00+00:00",
+        "affected_leg_order": 1,
+        "detection_delay_ms": 900000.0,
+        "spatial_intersection": true
+      }
+    },
+    {
+      "event_type": "REPLAN_STARTED",
+      "sequence": 2,
+      "timestamp": "2026-11-30T23:56:55.261961+00:00",
+      "safe_payload": {
+        "reason": "Road closure on leg 1 (Indian Museum -> Howrah Station)",
+        "event_id": "f71b40b6-7e8d-42e5-8cb1-42de8b66e932",
+        "parent_route_id": "315ef629-9afa-46e1-93b4-3fa8eb3e5d8b",
+        "current_location": {
+          "latitude": 22.558,
+          "longitude": 88.351
+        },
+        "completed_stop_ids": [
+          "39e5d2b0-0d27-4a9f-bff4-97054f4f0914",
+          "62258b27-2f73-4b51-a0eb-f45d9b98a35c"
+        ],
+        "parent_route_version": 1
+      }
+    },
+    {
+      "event_type": "REPLAN_PROPOSED",
+      "sequence": 3,
+      "timestamp": "2026-11-30T23:57:05.297172+00:00",
+      "safe_payload": {
+        "event_id": "f71b40b6-7e8d-42e5-8cb1-42de8b66e932",
+        "parent_route_id": "315ef629-9afa-46e1-93b4-3fa8eb3e5d8b",
+        "distance_delta_m": 1672,
+        "candidate_version": 2,
+        "candidate_route_id": "994c46d1-6649-4270-81ef-48ba102a0946",
+        "computation_time_ms": 10034.237789004692,
+        "duration_delta_seconds": 0
+      }
+    },
+    {
+      "event_type": "QUESTION_ASKED",
+      "sequence": 4,
+      "timestamp": "2026-11-30T23:57:05.305714+00:00",
+      "safe_payload": {
+        "question_id": "1662e101-8732-4028-ae0a-04fecd913470",
+        "question_key": "replan_approval_994c46d1-6649-4270-81ef-48ba102a0946",
+        "delay_minutes": 0,
+        "candidate_route_id": "994c46d1-6649-4270-81ef-48ba102a0946"
+      }
+    },
+    {
+      "event_type": "QUESTION_ANSWERED",
+      "sequence": 5,
+      "timestamp": "2026-11-30T23:57:05.506922+00:00",
+      "safe_payload": {
+        "question_id": "1662e101-8732-4028-ae0a-04fecd913470",
+        "question_key": "replan_approval_994c46d1-6649-4270-81ef-48ba102a0946",
+        "context_version": 2
+      }
+    },
+    {
+      "event_type": "ROUTE_REPLANNED",
+      "sequence": 6,
+      "timestamp": "2026-11-30T23:57:05.526826+00:00",
+      "safe_payload": {
+        "decision": "APPROVE",
+        "route_version": 2,
+        "active_route_id": "994c46d1-6649-4270-81ef-48ba102a0946",
+        "parent_route_id": "315ef629-9afa-46e1-93b4-3fa8eb3e5d8b"
+      }
+    },
+    {
+      "event_type": "EXECUTION_SUCCEEDED",
+      "sequence": 7,
+      "timestamp": "2026-11-30T23:57:05.530316+00:00",
+      "safe_payload": {
+        "message": "Detour route activated successfully"
+      }
+    }
+  ]
+}

@@ -90,6 +90,7 @@ from functions.orchestrator.evidence.eligibility import (
 )
 from functions.orchestrator.evidence.query_planner import (
     DEFAULT_MAX_QUERIES,
+    PlannedQuery,
     QueryPlanningService,
 )
 from functions.orchestrator.llm.factory import create_llm_client
@@ -781,6 +782,34 @@ async def evaluate_candidates_node(
                     "editorial_recommendations": tagged_editorial,
                 }
             )
+
+        if session is not None and exec_uuid is not None:
+            from functions.orchestrator.execution.job_events import record_job_event
+
+            verified_sample = [
+                {
+                    "name": s.primary_name,
+                    "place_id": str(s.place_id),
+                    "is_must_visit": s.is_must_visit,
+                }
+                for s in elig_report.eligible_stops[:5]
+            ]
+            await record_job_event(
+                session,
+                execution_id=exec_uuid,
+                event_type="CANDIDATES_VERIFIED",
+                safe_payload={
+                    "total_eligible_stops": len(elig_report.eligible_stops),
+                    "total_editorial": len(elig_report.editorial_recommendations),
+                    "total_excluded": len(excluded_corr) + len(elig_report.excluded_candidates),
+                    "sample_verified": verified_sample,
+                },
+            )
+            if is_caller_owned:
+                await session.flush()
+            else:
+                await session.commit()
+
         return valid_cands, elig_report, excluded_corr
 
     valid_cands: list[RegisteredCandidate] = []
@@ -1096,10 +1125,16 @@ SERVICE_CATEGORIES: set[str] = {
 }
 
 
-def _classify_candidate_category(category_raw: str | None, name_raw: str | None) -> str:
+def _classify_candidate_category(
+    category_raw: str | None,
+    name_raw: str | None,
+    notes_raw: str | None = None,
+) -> str:
     """Classifies place into accommodation, dining, advisory, service, or sightseeing."""
     cat = (category_raw or "").strip().lower().replace(" ", "_").replace("-", "_")
     name = (name_raw or "").strip().lower()
+    notes = (notes_raw or "").strip().lower()
+    combined = f"{name} {notes}".strip()
 
     # 1. Explicit category authority
     if cat in ADVISORY_CATEGORIES:
@@ -1113,7 +1148,7 @@ def _classify_candidate_category(category_raw: str | None, name_raw: str | None)
 
     # 2. Keyword fallback when category is generic or missing
     if any(
-        w in name
+        w in combined
         for w in (
             "road advisory",
             "expressway advisory",
@@ -1124,7 +1159,7 @@ def _classify_candidate_category(category_raw: str | None, name_raw: str | None)
     ):
         return "advisory"
     if any(
-        w in name
+        w in combined
         for w in (
             "hotel",
             "resort",
@@ -1138,7 +1173,7 @@ def _classify_candidate_category(category_raw: str | None, name_raw: str | None)
     ):
         return "accommodation"
     if any(
-        w in name
+        w in combined
         for w in (
             "restaurant",
             "cafe",
@@ -1146,11 +1181,36 @@ def _classify_candidate_category(category_raw: str | None, name_raw: str | None)
             "dhaba",
             "eatery",
             "bistro",
+            "wharf",
+            "kitchen",
+            "canteen",
+            "bar",
+            "pub",
+            "grill",
+            "diner",
+            "food",
+            "dining",
+            "cuisine",
+            "seafood",
+            "pizzeria",
+            "steakhouse",
+            "brewhouse",
+            "brewery",
+            "sweets",
+            "sweet mart",
+            "coffee",
+            "thali",
+            "biryani",
+            "dosa",
+            "chaat",
+            "bhojanalaya",
+            "mess",
+            "bhavan",
         )
     ):
         return "dining"
     if any(
-        w in name
+        w in combined
         for w in (
             "petrol pump",
             "gas station",
@@ -1682,7 +1742,13 @@ def dispatch_route_optimizer_node(state: TripPlanningState) -> dict[str, Any]:
                 continue
 
             cat_raw = str(s_dict.get("category") or "")
-            semantic_cat = _classify_candidate_category(cat_raw, s_name)
+            notes_raw = str(
+                s_dict.get("notes")
+                or s_dict.get("description")
+                or s_dict.get("excerpt_text")
+                or ""
+            )
+            semantic_cat = _classify_candidate_category(cat_raw, s_name, notes_raw)
 
             # Semantic partitioning
             if semantic_cat == "accommodation":
@@ -6433,121 +6499,199 @@ async def route_evidence_decision_node(
 
     # 8. Action enactment
     if envelope.allowed_choice == DecisionAction.DISPATCH_EVIDENCE_SEARCH:
+        # 8. Action enactment with independent parallel research fan-out
         dest_hash = hashlib.sha256(dest_name.encode("utf-8")).hexdigest()
         existing_planned = state.get("planned_search_queries")
-        has_must_visits = bool(
-            brief.get("must_visit_places")
+        focus = state.get("research_focus")
+        clean_dests_for_val = (
+            [d["name"] for d in destinations_info]
+            if destinations_info
+            else ([dest_name] if dest_name else [])
+        )
+        origin_name_for_val = (
+            brief.get("origin_name", "")
             if isinstance(brief, dict)
-            else getattr(brief, "must_visit_places", None)
+            else getattr(brief, "origin_name", "")
         )
-        planned_queries: Any
-        is_hidden_only = state.get("research_focus") == "hidden_places" or (
-            not has_must_visits and QueryPlanningService.has_explicit_hidden_place_intent(brief)
-        )
-        is_food_only = state.get("research_focus") == "food" or (
-            not has_must_visits
-            and not is_hidden_only
-            and QueryPlanningService.has_explicit_food_intent(brief)
-        )
-        if is_hidden_only:
-            planned_queries = QueryPlanningService.plan_hidden_place_queries(
-                brief, max_queries=DEFAULT_MAX_QUERIES
-            )
-        elif is_food_only:
-            planned_queries = QueryPlanningService.plan_food_queries(
-                brief, max_queries=DEFAULT_MAX_QUERIES
-            )
-        elif has_must_visits or state.get("research_focus") == "attractions_hours":
-            planned_queries = QueryPlanningService.plan_attractions_and_hours_queries(
-                brief, max_queries=DEFAULT_MAX_QUERIES
-            )
-        elif isinstance(existing_planned, list) and existing_planned:
-            clean_dests_for_val = (
-                [d["name"] for d in destinations_info]
-                if destinations_info
-                else ([dest_name] if dest_name else [])
-            )
-            origin_name_for_val = (
-                brief.get("origin_name", "")
-                if isinstance(brief, dict)
-                else getattr(brief, "origin_name", "")
-            )
-            planned_queries = QueryPlanningService.structure_and_validate_queries(
+
+        queries_by_purpose: dict[str, list[Any]] = {}
+
+        if isinstance(existing_planned, list) and existing_planned:
+            structured_planned = QueryPlanningService.structure_and_validate_queries(
                 queries=existing_planned,
                 destinations=clean_dests_for_val,
                 origin=origin_name_for_val,
                 max_queries=DEFAULT_MAX_QUERIES,
             )
-        else:
-            llm_for_queries = state.get("_llm_client") or configurable.get("llm_client")
-            planned_queries = await QueryPlanningService.plan_queries_with_llm(
-                brief, llm_client=llm_for_queries, max_queries=DEFAULT_MAX_QUERIES
+            for q in structured_planned:
+                q_p = str(
+                    getattr(q, "purpose", None)
+                    or (q.get("purpose") if isinstance(q, dict) else None)
+                    or "attractions"
+                ).strip().lower()
+                if q_p not in (
+                    "attractions",
+                    "hours",
+                    "dining",
+                    "lodging",
+                    "advisory",
+                    "hidden_places",
+                    "corridor_weather",
+                ):
+                    q_p = "attractions"
+                queries_by_purpose.setdefault(q_p, []).append(q)
+        elif focus == "hidden_places":
+            hidden_q = QueryPlanningService.plan_hidden_place_queries(
+                brief, max_queries=DEFAULT_MAX_QUERIES
             )
+            queries_by_purpose["hidden_places"] = list(hidden_q)
+        elif focus == "food":
+            food_q = QueryPlanningService.plan_food_queries(
+                brief, max_queries=DEFAULT_MAX_QUERIES
+            )
+            queries_by_purpose["dining"] = list(food_q)
+        elif focus == "attractions_hours":
+            attr_q = QueryPlanningService.plan_attractions_and_hours_queries(
+                brief, max_queries=DEFAULT_MAX_QUERIES
+            )
+            queries_by_purpose["attractions_hours"] = list(attr_q)
+        else:
+            # Parallel research fan-out: partition independent research areas
+            # 1. Required attractions and hours research
+            attr_q = QueryPlanningService.plan_attractions_and_hours_queries(
+                brief, max_queries=DEFAULT_MAX_QUERIES
+            )
+            if attr_q:
+                queries_by_purpose["attractions_hours"] = list(attr_q)
 
-        budget_dict = QueryPlanningService.calculate_collector_budget(planned_queries)
-        planned_covered = getattr(planned_queries, "covered_destinations", None)
-        raw_state_covered = state.get("covered_destinations")
+            # 2. Optional dining research
+            food_q = QueryPlanningService.plan_food_queries(
+                brief, max_queries=DEFAULT_MAX_QUERIES
+            )
+            if food_q:
+                queries_by_purpose["dining"] = list(food_q)
+
+            # 3. Optional lodging & advisory research from destination planner
+            dest_queries = QueryPlanningService.plan_destination_queries(
+                brief, max_queries=DEFAULT_MAX_QUERIES
+            )
+            lodging_q = [
+                q
+                for q in dest_queries
+                if getattr(q, "purpose", "") == "lodging"
+                or (isinstance(q, dict) and q.get("purpose") == "lodging")
+            ]
+            if lodging_q:
+                queries_by_purpose["lodging"] = lodging_q
+
+            advisory_q = [
+                q
+                for q in dest_queries
+                if getattr(q, "purpose", "") == "advisory"
+                or (isinstance(q, dict) and q.get("purpose") == "advisory")
+            ]
+            if advisory_q:
+                queries_by_purpose["advisory"] = advisory_q
+
+            # 4. Optional hidden places research (when requested or offbeat intent)
+            if QueryPlanningService.has_explicit_hidden_place_intent(brief):
+                hidden_q = QueryPlanningService.plan_hidden_place_queries(
+                    brief, max_queries=DEFAULT_MAX_QUERIES
+                )
+                if hidden_q:
+                    queries_by_purpose["hidden_places"] = list(hidden_q)
+
+            # 5. Early corridor weather check when origin and destinations are available
+            if origin_name_for_val and dest_name:
+                queries_by_purpose["corridor_weather"] = [
+                    PlannedQuery(
+                        f"{dest_name} corridor weather road alerts",
+                        purpose="advisory",
+                        destination=dest_name,
+                        engine="google",
+                    )
+                ]
+
+        if not queries_by_purpose:
+            # Fallback singleton query if planning yielded empty sets
+            attr_fallback = QueryPlanningService.plan_attractions_and_hours_queries(
+                brief, max_queries=DEFAULT_MAX_QUERIES
+            )
+            queries_by_purpose["attractions_hours"] = list(attr_fallback)
+
+        # Build fan-out pending tasks with explicit is_required and purpose metadata
+        all_flattened_queries: list[Any] = []
+        pending_search_tasks: list[dict[str, Any]] = []
+
+        planned_covered = getattr(dest_queries, "covered_destinations", None)
+        planned_uncovered = getattr(dest_queries, "uncovered_destinations", None)
+        cov_reason = getattr(dest_queries, "coverage_reason", None) or state.get("coverage_reason")
+
         covered_dests = (
             list(planned_covered)
             if planned_covered is not None
-            else (
-                list(raw_state_covered)
-                if isinstance(raw_state_covered, (list, tuple, set))
-                else [d["name"] for d in destinations_info]
-            )
+            else [d["name"] for d in destinations_info]
+            if destinations_info
+            else [dest_name]
         )
-        planned_uncovered = getattr(planned_queries, "uncovered_destinations", None)
-        raw_state_uncovered = state.get("uncovered_destinations")
         uncovered_dests = (
             list(planned_uncovered)
             if planned_uncovered is not None
-            else (
-                list(raw_state_uncovered)
-                if isinstance(raw_state_uncovered, (list, tuple, set))
-                else []
-            )
+            else []
         )
-        cov_reason = getattr(planned_queries, "coverage_reason", None) or state.get(
-            "coverage_reason"
-        )
+        skipped_areas = list(getattr(dest_queries, "skipped_research_areas", []) or [])
 
-        search_task = {
-            "worker": "EVIDENCE",
-            "action": "collect",
-            "payload": {
-                "queries": [dict(q) if isinstance(q, dict) else q for q in planned_queries],
-                "budget": budget_dict,
-                "destination": dest_name,
-                "destinations": [d["name"] for d in destinations_info]
-                if destinations_info
-                else [dest_name],
-                "covered_destinations": covered_dests,
-                "uncovered_destinations": uncovered_dests,
-                "coverage_reason": cov_reason,
-                "origin": brief.get("origin_name", "")
-                if isinstance(brief, dict)
-                else getattr(brief, "origin_name", ""),
-                "categories": ["hidden_places", "attractions"]
-                if is_hidden_only
-                else (
-                    ["dining", "food"]
-                    if is_food_only
-                    else ["attractions", "lodging", "transit"]
-                ),
-                "skipped_research_areas": list(getattr(planned_queries, "skipped_research_areas", []) or []),
-            },
-            "idempotency_key": f"{exec_uuid}:collect:{dest_hash[:16]}",
-            "deadline_seconds": 60,
-            "max_attempts": 3,
-        }
+        for p_key, q_list in queries_by_purpose.items():
+            all_flattened_queries.extend(q_list)
+            b_dict = QueryPlanningService.calculate_collector_budget(q_list)
+            is_req = p_key in ("attractions", "hours", "attractions_hours")
+
+            if p_key in ("dining", "food"):
+                cats = ["dining", "food"]
+            elif p_key == "lodging":
+                cats = ["lodging"]
+            elif p_key == "hidden_places":
+                cats = ["hidden_places", "attractions"]
+            elif p_key in ("advisory", "corridor_weather"):
+                cats = ["transit", "advisory"]
+            else:
+                cats = ["attractions", "lodging", "transit"]
+
+            task_spec = {
+                "worker": "EVIDENCE",
+                "action": "collect",
+                "payload": {
+                    "queries": [dict(q) if isinstance(q, dict) else q for q in q_list],
+                    "budget": b_dict,
+                    "purpose": p_key,
+                    "is_required": is_req,
+                    "bounded_wait_seconds": 1.0 if not is_req else 60.0,
+                    "destination": dest_name,
+                    "destinations": [d["name"] for d in destinations_info]
+                    if destinations_info
+                    else [dest_name],
+                    "covered_destinations": covered_dests,
+                    "uncovered_destinations": uncovered_dests,
+                    "coverage_reason": cov_reason,
+                    "origin": origin_name_for_val,
+                    "categories": cats,
+                    "skipped_research_areas": skipped_areas,
+                },
+                "idempotency_key": f"{exec_uuid}:collect:{p_key}:{dest_hash[:12]}",
+                "deadline_seconds": 60,
+                "max_attempts": 3,
+            }
+            pending_search_tasks.append(task_spec)
+
         return {
-            "pending_tasks": [search_task],
+            "pending_tasks": pending_search_tasks,
+            "planned_search_queries": all_flattened_queries,
             "current_step": "evidence_search_routed",
             "evidence_routing_action": DecisionAction.DISPATCH_EVIDENCE_SEARCH.value,
             "laya_decisions": updated_decisions,
             "covered_destinations": covered_dests,
             "uncovered_destinations": uncovered_dests,
-            "skipped_research_areas": list(getattr(planned_queries, "skipped_research_areas", []) or []),
+            "skipped_research_areas": skipped_areas,
             "coverage_reason": cov_reason,
         }
 

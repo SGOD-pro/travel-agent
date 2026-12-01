@@ -52,7 +52,7 @@ from functions.orchestrator.execution.fencing import (
     WorkerFencingService,
 )
 from functions.orchestrator.execution.job_events import record_job_event
-from functions.orchestrator.execution.models import ExecutionModel
+from functions.orchestrator.execution.models import ExecutionModel, TaskModel
 from functions.orchestrator.places.repository import CanonicalPlacesRepository
 from functions.orchestrator.routing.models import RouteModel
 from functions.orchestrator.routing.repository import RouteRepository
@@ -61,6 +61,7 @@ from functions.route_optimizer.closures import (
     RestrictionClaim,
     UnsupportedRestrictionError,
 )
+from functions.route_optimizer.continuity import haversine_distance_m
 from functions.route_optimizer.multimodal import MultimodalTransitionService
 from functions.route_optimizer.replan import RouteReplanService
 from functions.route_optimizer.solver import OrToolsRoutingSolver
@@ -257,6 +258,7 @@ class RouteOptimizerWorkerService:
         task_id: uuid.UUID | None = None,
         task_attempt: int | None = None,
         lease_token: uuid.UUID | None = None,
+        is_local_cluster_leg: bool = False,
     ) -> ValhallaRouteResult:
         """Executes a guarded /route probe with durable execution-wide attempt cap and lease fencing."""
         cache = probe_cache if probe_cache is not None else self._execution_probe_cache
@@ -324,6 +326,47 @@ class RouteOptimizerWorkerService:
         cache_id = id(cache)
 
         async def _on_before_attempt() -> str | None:
+            # Local cluster legs (<= 50km) do not debit the inter-city probe fallback budget,
+            # but must still enforce execution active status and worker lease fencing.
+            if is_local_cluster_leg:
+                if use_db_budget:
+                    assert execution_id is not None
+                    exec_stmt = select(ExecutionModel).where(ExecutionModel.id == execution_id).with_for_update()
+                    db_exec_row = (await self._session.execute(exec_stmt)).scalar_one_or_none()
+                    if db_exec_row is not None:
+                        if db_exec_row.status == "CANCELLED" or db_exec_row.cancelled_at is not None:
+                            raise ParentCancelledError("Parent execution cancelled before local probe")
+                        if db_exec_row.status in ("SUCCEEDED", "FAILED", "PARTIAL", "SUPERSEDED", "COMPLETED"):
+                            raise ParentTerminalError(f"Parent execution terminal ({db_exec_row.status}) before local probe")
+                        now_utc = datetime.now(UTC)
+                        if db_exec_row.deadline_at and db_exec_row.deadline_at <= now_utc:
+                            raise ExecutionDeadlineExceededError("Execution deadline exceeded before local probe")
+                    if task_id is not None:
+                        task_stmt = select(TaskModel).where(TaskModel.id == task_id).with_for_update()
+                        task_row = (await self._session.execute(task_stmt)).scalar_one_or_none()
+                        now_utc = datetime.now(UTC)
+                        if task_row is not None:
+                            if task_row.deadline_at and task_row.deadline_at <= now_utc:
+                                raise ExecutionDeadlineExceededError("Task deadline exceeded before local probe")
+                            if lease_token is None or task_row.lease_token != lease_token:
+                                raise LeaseFencingError("Invalid lease token for local cluster probe")
+                            if task_row.lease_expiry is None or task_row.lease_expiry <= now_utc:
+                                raise LeaseFencingError("Lease expired for local cluster probe")
+                            if task_row.status not in ("CLAIMED", "RUNNING"):
+                                raise LeaseFencingError("Task not active for local cluster probe")
+                    # Track bounded local hydration call in execution budget
+                    if db_exec_row is not None:
+                        b = dict(db_exec_row.budget or {})
+                        local_hyd = dict(b.get("local_hydration") or {})
+                        local_hyd["calls"] = int(local_hyd.get("calls", 0)) + 1
+                        b["local_hydration"] = local_hyd
+                        db_exec_row.budget = b
+                        flag_modified(db_exec_row, "budget")
+                        await self._session.commit()
+                        if exec_model is not None:
+                            exec_model.budget = b
+                return "local_cluster_leg"
+
             if use_db_budget:
                 assert execution_id is not None
                 res_id, denial = await reserve_route_fallback_attempt(
@@ -408,6 +451,8 @@ class RouteOptimizerWorkerService:
             dispatched: bool,
             outcome: str | None,
         ) -> None:
+            if is_local_cluster_leg or res_id == "local_cluster_leg":
+                return
             if use_db_budget and execution_id is not None and res_id is not None:
                 await reconcile_route_fallback_attempt(
                     self._session,
@@ -516,6 +561,7 @@ class RouteOptimizerWorkerService:
         task_id: uuid.UUID | None = None,
         task_attempt: int | None = None,
         lease_token: uuid.UUID | None = None,
+        is_local_cluster_leg: bool = False,
     ) -> ValhallaRouteResult:
         """Executes point to point /route probe with durable execution-wide cap and deduplication."""
         return await self._probe_route_waypoints(
@@ -885,7 +931,8 @@ class RouteOptimizerWorkerService:
         if restrictions:
             active_restrs = [r for r in restrictions if r.is_active and r.is_verified]
             leg_polys, _, diags = self._closure_service.extract_valhalla_exclude_polygons(
-                active_restrs
+                active_restrs,
+                departure_time=request.departure_at,
             )
             if diags:
                 raise UnsupportedRestrictionError(diags[0])
@@ -1146,7 +1193,8 @@ class RouteOptimizerWorkerService:
         if restrictions:
             active_restrs = [r for r in restrictions if r.is_active and r.is_verified]
             leg_polys, _, diags = self._closure_service.extract_valhalla_exclude_polygons(
-                active_restrs
+                active_restrs,
+                departure_time=request.departure_at,
             )
             if diags:
                 raise UnsupportedRestrictionError(diags[0])
@@ -1286,6 +1334,7 @@ class RouteOptimizerWorkerService:
                 )
                 seg_to_hub = local_probed_routes.get(key_to_hub)
                 if seg_to_hub is None:
+                    dist_hub = haversine_distance_m(from_stop.location, cluster_hub_stop.location)
                     seg_to_hub = await self._probe_route_waypoints(
                         [from_stop.location, cluster_hub_stop.location],
                         mode=leg.transport_mode,
@@ -1297,10 +1346,12 @@ class RouteOptimizerWorkerService:
                         task_id=task_id,
                         task_attempt=task_attempt,
                         lease_token=lease_token,
+                        is_local_cluster_leg=dist_hub <= 50_000,
                     )
                     local_probed_routes[key_to_hub] = seg_to_hub
                 seg_hub_to_orig = local_probed_routes.get(key_hub_to_orig)
                 if seg_hub_to_orig is None:
+                    dist_orig = haversine_distance_m(cluster_hub_stop.location, origin_stop.location)
                     seg_hub_to_orig = await self._probe_route_waypoints(
                         [cluster_hub_stop.location, origin_stop.location],
                         mode=leg.transport_mode,
@@ -1312,6 +1363,7 @@ class RouteOptimizerWorkerService:
                         task_id=task_id,
                         task_attempt=task_attempt,
                         lease_token=lease_token,
+                        is_local_cluster_leg=dist_orig <= 50_000,
                     )
                     local_probed_routes[key_hub_to_orig] = seg_hub_to_orig
 
@@ -1338,6 +1390,7 @@ class RouteOptimizerWorkerService:
                 if probe_key in local_probed_routes:
                     route_res = local_probed_routes[probe_key]
                 elif is_recovery_path:
+                    dist_leg = haversine_distance_m(from_stop.location, to_stop.location)
                     route_res = await self._probe_route_waypoints(
                         [from_stop.location, to_stop.location],
                         mode=leg.transport_mode,
@@ -1349,6 +1402,7 @@ class RouteOptimizerWorkerService:
                         task_id=task_id,
                         task_attempt=task_attempt,
                         lease_token=lease_token,
+                        is_local_cluster_leg=dist_leg <= 50_000,
                     )
                     local_probed_routes[probe_key] = route_res
                 else:
@@ -1599,10 +1653,16 @@ class RouteOptimizerWorkerService:
             res = await self._session.execute(sql)
             rows = res.mappings().all()
             restrictions: list[RestrictionClaim] = []
+            now_utc = datetime.now(UTC)
             for r in rows:
                 typed_val = r["typed_value"] if isinstance(r["typed_value"], dict) else {}
                 geom = r["geographic_scope"] or typed_val.get("geometry") or {}
                 if geom:
+                    v_until = r["valid_until"]
+                    if v_until is not None:
+                        v_until_utc = v_until if v_until.tzinfo else v_until.replace(tzinfo=UTC)
+                        if v_until_utc <= now_utc:
+                            continue
                     restrictions.append(
                         RestrictionClaim(
                             id=r["id"],

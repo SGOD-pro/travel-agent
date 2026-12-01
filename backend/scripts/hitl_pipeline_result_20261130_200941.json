@@ -1,0 +1,34 @@
+{
+  "runner": "run_hitl_pipeline.py",
+  "started_at": "2026-11-30T20:09:40.705065+00:00",
+  "database_target": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "dbname": "acceptance_db"
+  },
+  "resume_mode": false,
+  "start_cursor": 0,
+  "job_id": "7a6f87eb-36c8-4834-b858-f8d2c7d2603e",
+  "question_presented": {
+    "id": "1edc1752-a324-4755-b52b-210cd85f53a0",
+    "key": "travel_dates",
+    "type": "DATE_RANGE",
+    "prompt": "Please specify your travel dates (start_date and end_date in YYYY-MM-DD format) to continue planning your trip.",
+    "rules": {
+      "type": "date_range",
+      "fields": [
+        "start_date",
+        "end_date"
+      ]
+    }
+  },
+  "stopped_at_question": true,
+  "last_acknowledged_cursor": 3,
+  "metrics": {
+    "time_to_first_useful_event_ms": 238.34,
+    "longest_progress_gap_ms": 308.38,
+    "heartbeats_count": 0,
+    "total_runtime_ms": 554.77,
+    "events_count": 3
+  }
+}

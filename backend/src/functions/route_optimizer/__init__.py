@@ -11,6 +11,11 @@ from functions.route_optimizer.continuity import (
     VehicleContinuityViolationError,
     haversine_distance_m,
 )
+from functions.route_optimizer.event_replan import (
+    EventReplanResult,
+    EventTriggeredReplanService,
+    ReplanApprovalResult,
+)
 from functions.route_optimizer.fixtures import (
     FIXED_5X5_DISTANCES_M,
     FIXED_5X5_DURATIONS_S,
@@ -72,4 +77,7 @@ __all__ = [
     "RouteReplanService",
     "ReplanError",
     "ReplanValidationError",
+    "EventTriggeredReplanService",
+    "EventReplanResult",
+    "ReplanApprovalResult",
 ]

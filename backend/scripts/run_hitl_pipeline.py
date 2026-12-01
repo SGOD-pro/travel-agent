@@ -85,8 +85,9 @@ def classify_pipeline_providers(
 
     raw_search_diag = diag.get("search")
     search_diag = raw_search_diag if isinstance(raw_search_diag, dict) else {}
+    search_env = str(os.environ.get("SEARCH_API_MODE", "") or getattr(settings_obj, "SEARCH_API_MODE", "")).lower().strip()
     search_raw = str(search_diag.get("provider") or "").lower()
-    if search_raw == "fixture":
+    if search_env in ("fixture", "mock", "stub") or search_raw == "fixture":
         search_mode = "fixture"
     elif search_raw:
         search_mode = search_raw if search_raw.startswith("live_") else f"live_{search_raw}"
@@ -197,7 +198,13 @@ def _activate_acceptance_db() -> None:
 from functions.api.trip_planning_service import TripPlanningService
 from functions.browser import consumer as browser_consumer
 from functions.evidence_collector import consumer as evidence_collector_consumer
+from functions.evidence_collector.fixtures import FixtureSearchAdapter, RawObservation
 from functions.orchestrator.execution.checkpointer import TransactionBoundCheckpointer
+from functions.orchestrator.execution.job_events import (
+    TERMINAL_EVENT_TYPES,
+    JobEventCursorReader,
+    JobEventModel,
+)
 from functions.orchestrator.execution.models import (
     ExecutionModel,
     OutboxEventModel,
@@ -244,6 +251,49 @@ DEFAULT_INCOMPLETE_BRIEF: dict[str, Any] = {
 }
 
 
+def _build_acceptance_fixture_adapter() -> FixtureSearchAdapter:
+    now = datetime.now(UTC)
+    fixtures = [
+        RawObservation.create(
+            source_url="https://karnatakatourism.org/mysuru-palace",
+            publisher="Karnataka Tourism",
+            excerpt_text="Mysuru Palace in Mysuru, Karnataka is an iconic royal residence open daily from 10:00 to 17:30.",
+            excerpt_locator="section#timings",
+            extraction_method="MANUAL_FIXTURE",
+            artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.3052, "longitude": 76.6552},
+            retrieved_at=now,
+        ),
+        RawObservation.create(
+            source_url="https://karnatakatourism.org/srirangapatna-temple",
+            publisher="Karnataka Tourism",
+            excerpt_text="Sri Ranganathaswamy Temple is an ancient temple in Srirangapatna, Karnataka. Temple timings: 07:00 to 13:00 and 16:00 to 20:00.",
+            excerpt_locator="section#timings",
+            extraction_method="MANUAL_FIXTURE",
+            artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.4218, "longitude": 76.6932},
+            retrieved_at=now,
+        ),
+        RawObservation.create(
+            source_url="https://karnatakatourism.org/mandya-attractions",
+            publisher="Karnataka Tourism",
+            excerpt_text="Mandya, Karnataka sugar city attractions, gardens, and heritage temples are open to visitors throughout the year.",
+            excerpt_locator="section#places",
+            extraction_method="MANUAL_FIXTURE",
+            artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.5242, "longitude": 76.8958},
+            retrieved_at=now,
+        ),
+        RawObservation.create(
+            source_url="https://karnatakatourism.org/srirangapatna-dining",
+            publisher="Karnataka Tourism",
+            excerpt_text="Srirangapatna, Karnataka features traditional South Indian vegetarian messes and restaurants offering authentic local cuisine.",
+            excerpt_locator="section#dining",
+            extraction_method="MANUAL_FIXTURE",
+            artifact_ref={"category": "restaurant", "status": "AVAILABLE", "latitude": 12.4180, "longitude": 76.6910},
+            retrieved_at=now,
+        ),
+    ]
+    return FixtureSearchAdapter(fixtures=fixtures)
+
+
 class LocalOutboxRelay:
     """Pumps transactional outbox events to live workers and orchestrator services."""
 
@@ -251,11 +301,17 @@ class LocalOutboxRelay:
         self,
         target_session_factory: async_sessionmaker[AsyncSession],
         target_owner_id: uuid.UUID,
+        evidence_adapter: Any | None = None,
     ) -> None:
         self._session_factory = target_session_factory
         self._target_owner_id = target_owner_id
         self._running = False
         self._task: asyncio.Task[None] | None = None
+        self._evidence_adapter = evidence_adapter
+        if self._evidence_adapter is None:
+            search_raw = str(getattr(settings, "SEARCH_API_MODE", "") or os.environ.get("SEARCH_API_MODE", "")).strip().lower()
+            if search_raw in ("mock", "fixture", "stub"):
+                self._evidence_adapter = _build_acceptance_fixture_adapter()
 
         checkpointer = TransactionBoundCheckpointer(session_factory=target_session_factory)
         self._trip_graph = compile_trip_planning_workflow(checkpointer=checkpointer)
@@ -281,6 +337,9 @@ class LocalOutboxRelay:
         )
         self._recovery = TaskRecoveryService(target_session_factory)
         self.events_processed: list[dict[str, Any]] = []
+        self._active_worker_tasks: set[asyncio.Task[None]] = set()
+        self.task_execution_times: list[dict[str, Any]] = []
+        self._in_flight_event_ids: set[uuid.UUID] = set()
 
     def start(self) -> asyncio.Task[None]:
         self._running = True
@@ -289,6 +348,14 @@ class LocalOutboxRelay:
 
     def stop(self) -> None:
         self._running = False
+        for t in list(self._active_worker_tasks):
+            if not t.done():
+                t.cancel()
+
+    async def wait_idle(self, timeout: float = 10.0) -> None:
+        start_t = time.monotonic()
+        while self._active_worker_tasks and (time.monotonic() - start_t) < timeout:
+            await asyncio.sleep(0.05)
 
     async def _mark_delivered(self, event_id: uuid.UUID) -> None:
         async with self._session_factory() as session:
@@ -298,9 +365,65 @@ class LocalOutboxRelay:
                 row.delivered_at = datetime.now(UTC)
                 await session.commit()
 
+    async def _execute_worker_task(
+        self,
+        evt_id: uuid.UUID,
+        record: dict[str, Any],
+        worker: str,
+        t0: float,
+    ) -> None:
+        started_at = datetime.now(UTC)
+        try:
+            delay = float((record.get("payload") or {}).get("delay", 0.0))
+            if delay > 0:
+                await asyncio.sleep(delay)
+            if worker == "EVIDENCE":
+                await evidence_collector_consumer.process_record(
+                    record, self._session_factory, adapter=self._evidence_adapter
+                )
+            elif worker == "BROWSER":
+                await browser_consumer.process_record(
+                    record, self._session_factory
+                )
+            elif worker in ("OPTIMIZER", "ROUTE_OPTIMIZER"):
+                await route_optimizer_consumer.process_record(
+                    record, self._session_factory
+                )
+            ended_at = datetime.now(UTC)
+            self.task_execution_times.append(
+                {
+                    "task_id": record.get("task_id"),
+                    "worker": worker,
+                    "started_at": started_at,
+                    "ended_at": ended_at,
+                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+            )
+            await self._mark_delivered(evt_id)
+            self.events_processed.append(
+                {
+                    "kind": "TASK_DISPATCH",
+                    "worker": worker,
+                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+            )
+        except Exception as err:
+            logger.exception("Worker error for task %s (%s): %s", record.get("task_id"), worker, err)
+            async with self._session_factory() as session:
+                stmt_f = select(OutboxEventModel).where(OutboxEventModel.id == evt_id)
+                row_f = (await session.execute(stmt_f)).scalar_one_or_none()
+                if row_f:
+                    row_f.last_error = str(err)
+                    row_f.failed_at = datetime.now(UTC)
+                    await session.commit()
+        finally:
+            self._in_flight_event_ids.discard(evt_id)
+
     async def _run_loop(self) -> None:
         last_recovery = time.monotonic()
+        last_bounded_check = time.monotonic()
         while self._running:
+            events: list[OutboxEventModel] = []
             try:
                 now_mono = time.monotonic()
                 if now_mono - last_recovery >= 5.0:
@@ -309,6 +432,15 @@ class LocalOutboxRelay:
                         await self._recovery.recover_expired_leases(batch_size=10)
                     except Exception as rec_err:
                         logger.warning("Recovery warning: %s", rec_err)
+
+                if now_mono - last_bounded_check >= 1.0:
+                    last_bounded_check = now_mono
+                    try:
+                        await self._reconciler.check_and_resume_bounded_joins(
+                            owner_id=self._target_owner_id
+                        )
+                    except Exception as check_err:
+                        logger.debug("check_and_resume_bounded_joins warning: %s", check_err)
 
                 async with self._session_factory() as session:
                     stmt = (
@@ -322,7 +454,8 @@ class LocalOutboxRelay:
                         .order_by(OutboxEventModel.created_at.asc())
                         .limit(10)
                     )
-                    events = list((await session.execute(stmt)).scalars().all())
+                    raw_events = list((await session.execute(stmt)).scalars().all())
+                    events = [e for e in raw_events if e.id not in self._in_flight_event_ids]
 
                 for evt in events:
                     kind = evt.kind
@@ -362,26 +495,13 @@ class LocalOutboxRelay:
                                 "attempt": payload.get("attempt", 0),
                                 "context_version": payload.get("context_version", 1),
                             }
-                            if worker == "EVIDENCE":
-                                await evidence_collector_consumer.process_record(
-                                    record, self._session_factory
-                                )
-                            elif worker == "BROWSER":
-                                await browser_consumer.process_record(
-                                    record, self._session_factory
-                                )
-                            elif worker in ("OPTIMIZER", "ROUTE_OPTIMIZER"):
-                                await route_optimizer_consumer.process_record(
-                                    record, self._session_factory
-                                )
-                            await self._mark_delivered(evt.id)
-                            self.events_processed.append(
-                                {
-                                    "kind": kind,
-                                    "worker": worker,
-                                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                                }
+                            # Concurrent worker execution: dispatch worker task concurrently
+                            self._in_flight_event_ids.add(evt.id)
+                            worker_task = asyncio.create_task(
+                                self._execute_worker_task(evt.id, record, worker, t0)
                             )
+                            self._active_worker_tasks.add(worker_task)
+                            worker_task.add_done_callback(self._active_worker_tasks.discard)
 
                         elif kind in ("TASK_COMPLETED", "TASK_FAILED"):
                             reconcile_dict = {
@@ -445,14 +565,89 @@ class LocalOutboxRelay:
             except asyncio.CancelledError:
                 break
             except Exception as loop_err:
-                logger.error("Outbox loop error: %s", loop_err)
+                logger.error("Outbox loop error: %s", loop_err, exc_info=True)
 
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.05 if (events or self._active_worker_tasks) else 0.2)
+
+
+def _format_milestone_event(event: JobEventModel) -> str:
+    """Formats a committed timeline event for human readable progress display."""
+    payload = event.safe_payload or {}
+    ev_type = event.event_type
+    seq = event.sequence
+    if ev_type == "EXECUTION_STARTED":
+        return f"[Event #{seq}] Execution started (workflow={payload.get('workflow', 'TRAVEL')})"
+    if ev_type == "TASKS_DISPATCHED":
+        return f"[Event #{seq}] Dispatched {payload.get('count', 0)} tasks (status={payload.get('status')})"
+    if ev_type == "TASK_CLAIMED":
+        return f"[Event #{seq}] Worker claimed task (worker={payload.get('worker')}, attempt={payload.get('attempt')})"
+    if ev_type == "TASK_COMPLETED":
+        return f"[Event #{seq}] Worker completed task (worker={payload.get('worker')}, status={payload.get('status')})"
+    if ev_type == "QUESTION_ASKED":
+        return f"[Event #{seq}] Traveler question required (key={payload.get('question_key')})"
+    if ev_type == "CANDIDATES_VERIFIED":
+        verified = payload.get("verified_count", 0)
+        rejected = payload.get("rejected_count", 0)
+        return f"[Event #{seq}] Evidence gate verified {verified} findings ({rejected} rejected)"
+    if ev_type == "ROUTE_OPTIMIZING":
+        return f"[Event #{seq}] Route solving started (mode={payload.get('mode', 'driving')})"
+    if ev_type == "ROUTE_OPTIMIZED":
+        return f"[Event #{seq}] Route optimized (status={payload.get('status')})"
+    if ev_type == "PROPOSAL_PUBLISHED":
+        return f"[Event #{seq}] Proposal published to trip (trip_id={payload.get('trip_id')})"
+    if ev_type in TERMINAL_EVENT_TYPES:
+        return f"[Event #{seq}] Terminal outcome reached: {ev_type} (status={payload.get('status')})"
+    return f"[Event #{seq}] {ev_type}: {payload}"
+
+
+class StreamMetrics:
+    """Collects streaming timeline milestones, silent gaps, and heartbeat statistics."""
+
+    def __init__(self) -> None:
+        self.start_mono = time.monotonic()
+        self.first_useful_event_ms: float | None = None
+        self.longest_progress_gap_ms: float = 0.0
+        self.heartbeats_count: int = 0
+        self.total_runtime_ms: float = 0.0
+        self.last_event_mono = self.start_mono
+        self.events_received: list[dict[str, Any]] = []
+
+    def record_event(self, event: JobEventModel) -> None:
+        now = time.monotonic()
+        if self.first_useful_event_ms is None:
+            self.first_useful_event_ms = round((now - self.start_mono) * 1000.0, 2)
+        gap = round((now - self.last_event_mono) * 1000.0, 2)
+        if gap > self.longest_progress_gap_ms:
+            self.longest_progress_gap_ms = gap
+        self.last_event_mono = now
+        self.events_received.append(
+            {
+                "sequence": event.sequence,
+                "event_type": event.event_type,
+                "payload": event.safe_payload,
+                "timestamp": event.timestamp.isoformat() if event.timestamp else None,
+            }
+        )
+
+    def record_heartbeat(self, elapsed_waiting: float) -> None:
+        self.heartbeats_count += 1
+        print(f"  [Heartbeat] Execution active ({elapsed_waiting:.1f}s elapsed since last milestone)")
+
+    def finish(self) -> dict[str, Any]:
+        self.total_runtime_ms = round((time.monotonic() - self.start_mono) * 1000.0, 2)
+        return {
+            "time_to_first_useful_event_ms": self.first_useful_event_ms,
+            "longest_progress_gap_ms": self.longest_progress_gap_ms,
+            "heartbeats_count": self.heartbeats_count,
+            "total_runtime_ms": self.total_runtime_ms,
+            "events_count": len(self.events_received),
+        }
 
 
 async def run_pipeline(
     *,
     resume_job_id: uuid.UUID | None = None,
+    start_cursor: int = 0,
     interactive: bool = True,
     start_date_str: str = "2026-11-25",
     end_date_str: str = "2026-11-26",
@@ -466,6 +661,7 @@ async def run_pipeline(
     await ensure_acceptance_schema(session_factory)
 
     service = TripPlanningService()
+    metrics = StreamMetrics()
 
     job_id: uuid.UUID
     if resume_job_id is not None:
@@ -491,6 +687,7 @@ async def run_pipeline(
         "started_at": datetime.now(UTC).isoformat(),
         "database_target": safe_db_metadata,
         "resume_mode": resume_job_id is not None,
+        "start_cursor": start_cursor,
     }
 
     try:
@@ -524,30 +721,53 @@ async def run_pipeline(
 
         run_summary["job_id"] = str(job_id)
 
-        # 2. Poll until WAITING_USER or terminal state via TripPlanningService
-        print("\n[HITL Runner] Polling execution status via TripPlanningService...")
+        reader = JobEventCursorReader(
+            session_factory,
+            execution_id=job_id,
+            owner_id=user_id,
+            start_cursor=start_cursor,
+        )
+
+        # 2. Check current status or stream timeline events via reader
+        async with session_factory() as session:
+            initial_job_state = await service.get_job_state(session, job_id=job_id, owner_id=user_id)
+        current_status = initial_job_state.get("status", "")
         pending_question: dict[str, Any] | None = None
-        current_status = ""
-        for _ in range(60):
-            async with session_factory() as session:
-                job_state = await service.get_job_state(session, job_id=job_id, owner_id=user_id)
-            current_status = job_state["status"]
-            print(f"  Current status: {current_status}")
+        if current_status == "WAITING_USER" and initial_job_state.get("pending_questions"):
+            pending_question = initial_job_state["pending_questions"][0]
 
-            if current_status == "WAITING_USER":
-                questions = job_state.get("pending_questions", [])
-                if questions:
-                    pending_question = questions[0]
+        if not pending_question and current_status not in (
+            "SUCCEEDED",
+            "PARTIAL",
+            "FAILED",
+            "CANCELLED",
+            "SUPERSEDED",
+        ):
+            print(f"\n[HITL Runner] Streaming timeline events (start_cursor={start_cursor})...")
+            async for evt in reader.stream(
+                poll_interval_seconds=0.3,
+                heartbeat_interval_seconds=2.0,
+                timeout_seconds=60.0,
+                on_heartbeat=metrics.record_heartbeat,
+            ):
+                reader.acknowledge(evt.sequence)
+                metrics.record_event(evt)
+                print(f"  {_format_milestone_event(evt)}")
+
+                if evt.event_type == "QUESTION_ASKED" or (
+                    evt.safe_payload and evt.safe_payload.get("status") == "WAITING_USER"
+                ):
+                    async with session_factory() as session:
+                        job_state = await service.get_job_state(
+                            session, job_id=job_id, owner_id=user_id
+                        )
+                        questions = job_state.get("pending_questions", [])
+                        if questions:
+                            pending_question = questions[0]
                     break
-            elif current_status in ("SUCCEEDED", "FAILED", "CANCELLED"):
-                break
 
-            await asyncio.sleep(1.0)
-
-        if not pending_question and current_status not in ("WAITING_USER", "SUCCEEDED", "PARTIAL"):
-            raise RuntimeError(
-                f"Job reached status {current_status} without presenting pending question"
-            )
+                if evt.event_type in TERMINAL_EVENT_TYPES:
+                    break
 
         if pending_question:
             print("\n" + "=" * 60)
@@ -575,8 +795,13 @@ async def run_pipeline(
 
             if stop_at_question:
                 print("\n[HITL Runner] --stop-at-question requested. Execution paused safely.")
-                print(f"To resume this execution, run:\n  uv run python backend/scripts/run_hitl_pipeline.py --resume {job_id}")
+                print(
+                    f"To resume this execution, run:\n"
+                    f"  uv run python backend/scripts/run_hitl_pipeline.py --resume {job_id} --cursor {reader.acknowledged_cursor}"
+                )
                 run_summary["stopped_at_question"] = True
+                run_summary["last_acknowledged_cursor"] = reader.acknowledged_cursor
+                run_summary["metrics"] = metrics.finish()
                 return run_summary
 
             # 3. Read traveler answer
@@ -586,7 +811,7 @@ async def run_pipeline(
                 answer_payload = answer_override
             elif interactive:
                 if not sys.stdin.isatty():
-                    print(f"\n[Non-Interactive Stream] Defaulting to dates: {start_date_str} to {end_date_str}")
+                    print(f"\n[Non Interactive Stream] Defaulting to dates: {start_date_str} to {end_date_str}")
                     answer_payload = {"start_date": start_date_str, "end_date": end_date_str}
                 else:
                     print("\nPlease supply the missing travel dates below:")
@@ -625,20 +850,25 @@ async def run_pipeline(
         else:
             print(f"\n[HITL Runner] Job {job_id} already has no pending questions (status: {current_status}).")
 
-        # 5. Follow execution to completion
-        print("\n[HITL Runner] Waiting for resumed execution to finish...")
-        final_job_data: dict[str, Any] = {}
-        for _ in range(120):
-            async with session_factory() as session:
-                final_job_data = await service.get_job_state(session, job_id=job_id, owner_id=user_id)
-            st = final_job_data["status"]
-            print(f"  Execution status: {st}")
-            if st in ("SUCCEEDED", "PARTIAL", "FAILED", "CANCELLED"):
-                break
-            await asyncio.sleep(1.0)
+        # 5. Follow execution to completion past PROPOSAL_PUBLISHED through terminal event
+        print("\n[HITL Runner] Resuming timeline stream through completion...")
+        async for evt in reader.stream(
+            poll_interval_seconds=0.3,
+            heartbeat_interval_seconds=2.0,
+            timeout_seconds=120.0,
+            on_heartbeat=metrics.record_heartbeat,
+        ):
+            reader.acknowledge(evt.sequence)
+            metrics.record_event(evt)
+            print(f"  {_format_milestone_event(evt)}")
+
+        async with session_factory() as session:
+            final_job_data = await service.get_job_state(session, job_id=job_id, owner_id=user_id)
 
         run_summary["final_status"] = final_job_data.get("status")
         run_summary["timeline"] = final_job_data.get("timeline", [])
+        run_summary["last_acknowledged_cursor"] = reader.acknowledged_cursor
+        run_summary["metrics"] = metrics.finish()
 
         # 6. Fetch proposal and itinerary directly via TripPlanningService
         async with session_factory() as session:
@@ -707,6 +937,7 @@ async def run_pipeline(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Direct Python HITL Pipeline Runner")
     parser.add_argument("--resume", type=str, default=None, help="Job ID of paused execution to reopen and resume")
+    parser.add_argument("--cursor", type=int, default=0, help="Event sequence cursor to start reading from")
     parser.add_argument("--non-interactive", action="store_true", help="Run in non interactive mode with preset answers")
     parser.add_argument("--start-date", type=str, default="2026-11-25", help="Start date YYYY-MM-DD")
     parser.add_argument("--end-date", type=str, default="2026-11-26", help="End date YYYY-MM-DD")
@@ -735,6 +966,7 @@ def main() -> None:
     result = asyncio.run(
         run_pipeline(
             resume_job_id=resume_id,
+            start_cursor=args.cursor,
             interactive=interactive,
             start_date_str=args.start_date,
             end_date_str=args.end_date,

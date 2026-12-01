@@ -141,7 +141,13 @@ class FixtureSearchAdapter:
             ),
         ]
 
-    async def search(self, query: str, limit: int = 5) -> list[RawObservation]:
+    async def search(
+        self,
+        query: str,
+        limit: int = 5,
+        extra_params: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> list[RawObservation]:
         """Returns canned fixture observations matching query keywords or first default items."""
         self.call_count += 1
         query_lower = query.lower()

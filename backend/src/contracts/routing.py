@@ -197,6 +197,42 @@ class RestrictionType(StrEnum):
     DELAY = "DELAY"
 
 
+class RoadRestrictionEvent(BaseModel):
+    """Typed domain event representing a published road restriction or closure notice."""
+
+    model_config = ConfigDict(frozen=True)
+
+    event_id: UUID = Field(default_factory=uuid4)
+    claim_id: UUID | None = None
+    restriction_type: RestrictionType = RestrictionType.ROAD_CLOSURE
+    geometry: dict[str, Any]
+    authority_domain: str | None = None
+    is_verified: bool = True
+    is_active: bool = True
+    effective_start: datetime | None = None
+    effective_end: datetime | None = None
+    published_at: datetime | None = None
+    applicable_modes: list[str] = Field(
+        default_factory=lambda: ["car_petrol", "car_diesel", "driving", "car"]
+    )
+    description: str | None = None
+    route_id: UUID | None = None
+    expected_route_version: int | None = None
+
+
+class RestrictionMatchResult(BaseModel):
+    """Spatiotemporal route matching outcome for a restriction event."""
+
+    model_config = ConfigDict(frozen=True)
+
+    is_applicable: bool
+    rejection_reason: str | None = None
+    affected_leg_order: int | None = None
+    affected_leg_from: str | None = None
+    affected_leg_to: str | None = None
+    estimated_arrival_at_section: datetime | None = None
+
+
 class DailyWindow(BaseModel):
     """Single eligible local-day opening window in UTC."""
 

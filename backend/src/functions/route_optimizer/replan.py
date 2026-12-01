@@ -585,7 +585,8 @@ class RouteReplanService:
                                             ),
                                         }
                                     )
-                                    for s in updated_stops
+                                    for s in new_route_solution.stops
+                                    if s.stop_type != StopType.ORIGIN
                                 ],
                                 "legs": [],
                                 "diagnostics": new_route_solution.diagnostics

@@ -11,7 +11,7 @@ Conforms strictly to specification 0005 AC-3:
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -20,7 +20,9 @@ from shapely.geometry import shape
 
 from contracts.routing import (
     OptimizedRoute,
+    RestrictionMatchResult,
     RestrictionType,
+    RoadRestrictionEvent,
     RouteLegOutput,
     RouteRestrictionOutput,
     RouteStatus,
@@ -101,6 +103,7 @@ class ClosureAvoidanceService:
     @staticmethod
     def extract_valhalla_exclude_polygons(
         restrictions: list[RestrictionClaim],
+        departure_time: datetime | None = None,
     ) -> tuple[list[list[list[float]]], list[RouteRestrictionOutput], list[str]]:
         """Converts active verified road closure geometries into Valhalla exclude_polygons.
 
@@ -111,9 +114,30 @@ class ClosureAvoidanceService:
         applied_records: list[RouteRestrictionOutput] = []
         diagnostics: list[str] = []
 
+        dep_utc = _ensure_utc(departure_time)
+
         for restr in restrictions:
             if not restr.is_active or not restr.is_verified:
                 continue
+
+            # Check temporal expiry: expired closures must not become exclude polygons
+            if dep_utc is not None and restr.effective_end is not None:
+                r_end = _ensure_utc(restr.effective_end)
+                if r_end is not None and r_end < dep_utc:
+                    applied_records.append(
+                        RouteRestrictionOutput(
+                            id=restr.id,
+                            claim_id=restr.claim_id,
+                            restriction_type=restr.restriction_type,
+                            geometry=restr.geometry,
+                            allowed_modes=restr.allowed_modes,
+                            effective_start=restr.effective_start,
+                            effective_end=restr.effective_end,
+                            was_applied=False,
+                            unresolved_reason="Expired restriction ended before trip departure",
+                        )
+                    )
+                    continue
 
             if restr.restriction_type != RestrictionType.ROAD_CLOSURE:
                 # Non-closure restrictions (e.g. general advisory warnings)
@@ -335,3 +359,218 @@ class ClosureAvoidanceService:
 
         # Route passed revalidation cleanly
         return route.model_copy(update={"restrictions": restriction_records})
+
+    @classmethod
+    def match_restriction_to_route(
+        cls,
+        route: OptimizedRoute,
+        event: RoadRestrictionEvent,
+        *,
+        completed_stop_ids: list[UUID] | None = None,
+        current_time: datetime | None = None,
+        temporal_buffer_minutes: int = 60,
+    ) -> RestrictionMatchResult:
+        """Evaluates whether a restriction event affects remaining route legs.
+
+        Conforms strictly to AC-21:
+        Checks authority, freshness, effective time, vehicle applicability,
+        route version, and remaining route leg spatiotemporal intersection.
+        """
+        now = _ensure_utc(current_time) or datetime.now(UTC)
+
+        # 1. Authority check
+        if not event.is_verified:
+            return RestrictionMatchResult(
+                is_applicable=False,
+                rejection_reason="UNVERIFIED_AUTHORITY",
+            )
+
+        # 2. Freshness check
+        if event.effective_end is not None:
+            r_end = _ensure_utc(event.effective_end)
+            if r_end is not None and r_end < now:
+                return RestrictionMatchResult(
+                    is_applicable=False,
+                    rejection_reason="EXPIRED_NOTICE",
+                )
+
+        if event.published_at is not None:
+            pub_utc = _ensure_utc(event.published_at)
+            if pub_utc is not None and (now - pub_utc).total_seconds() > 24 * 3600:
+                if event.effective_end is None or (
+                    event.effective_end is not None and _ensure_utc(event.effective_end) < now  # type: ignore[operator]
+                ):
+                    return RestrictionMatchResult(
+                        is_applicable=False,
+                        rejection_reason="STALE_NOTICE",
+                    )
+
+        # 3. Vehicle applicability check
+        route_mode = "car_petrol"
+        if route.legs:
+            mode_val = route.legs[0].transport_mode
+            route_mode = mode_val.value if hasattr(mode_val, "value") else str(mode_val)
+
+        if event.applicable_modes:
+            norm_modes = [
+                m.value.lower() if hasattr(m, "value") else str(m).lower()
+                for m in event.applicable_modes
+            ]
+            car_aliases = {"car_petrol", "car_diesel", "driving", "car", "automobile", "motorcar"}
+            is_match = False
+            for m in norm_modes:
+                if m == route_mode.lower():
+                    is_match = True
+                    break
+                if route_mode.lower() in car_aliases and m in car_aliases:
+                    is_match = True
+                    break
+            if not is_match:
+                return RestrictionMatchResult(
+                    is_applicable=False,
+                    rejection_reason="VEHICLE_MODE_NOT_APPLICABLE",
+                )
+
+        # 4. Route version check
+        if (
+            event.expected_route_version is not None
+            and event.expected_route_version != route.route_version
+        ):
+            return RestrictionMatchResult(
+                is_applicable=False,
+                rejection_reason="ROUTE_VERSION_MISMATCH",
+            )
+
+        # 5. Extract uncompleted remaining legs
+        completed_set = {str(sid) for sid in (completed_stop_ids or [])}
+        remaining_legs: list[RouteLegOutput] = []
+        for leg in sorted(route.legs or [], key=lambda leg_item: leg_item.leg_order):
+            if str(leg.to_stop_id) in completed_set:
+                continue
+            leg_arr = _ensure_utc(leg.arrival_at)
+            if leg_arr is not None and leg_arr < now and str(leg.from_stop_id) in completed_set:
+                continue
+            remaining_legs.append(leg)
+
+        if not remaining_legs:
+            return RestrictionMatchResult(
+                is_applicable=False,
+                rejection_reason="ALL_LEGS_COMPLETED",
+            )
+
+        # 6. Spatial and temporal intersection
+        try:
+            restr_shape = shape(event.geometry)
+        except Exception as exc:
+            return RestrictionMatchResult(
+                is_applicable=False,
+                rejection_reason=f"MALFORMED_GEOMETRY: {exc}",
+            )
+
+        has_spatial_intersection = False
+        expired_before_arrival = False
+
+        buffer = timedelta(minutes=temporal_buffer_minutes)
+        r_start = _ensure_utc(event.effective_start)
+        r_end = _ensure_utc(event.effective_end)
+        buf_start = (r_start - buffer) if r_start is not None else None
+        buf_end = (r_end + buffer) if r_end is not None else None
+
+        for leg in remaining_legs:
+            leg_coords = (leg.geometry or {}).get("coordinates", [])
+            if not leg_coords or len(leg_coords) < 2:
+                continue
+            try:
+                leg_shape = shape(leg.geometry)
+            except Exception:
+                continue
+
+            if not leg_shape.intersects(restr_shape):
+                continue
+
+            has_spatial_intersection = True
+
+            leg_dep = _ensure_utc(leg.departure_at) or now
+            leg_arr = _ensure_utc(leg.arrival_at) or (
+                leg_dep + timedelta(seconds=leg.travel_seconds)
+            )
+
+            # Notice expires before traveler reaches it
+            if r_end is not None and leg_dep > r_end:
+                expired_before_arrival = True
+                continue
+
+            if check_temporal_overlap(leg_dep, leg_arr, buf_start, buf_end):
+                return RestrictionMatchResult(
+                    is_applicable=True,
+                    affected_leg_order=leg.leg_order,
+                    affected_leg_from=leg.from_stop_name,
+                    affected_leg_to=leg.to_stop_name,
+                    estimated_arrival_at_section=leg_dep,
+                )
+
+        if has_spatial_intersection and expired_before_arrival:
+            return RestrictionMatchResult(
+                is_applicable=False,
+                rejection_reason="EXPIRED_BEFORE_ARRIVAL",
+            )
+
+        if not has_spatial_intersection:
+            return RestrictionMatchResult(
+                is_applicable=False,
+                rejection_reason="UNRELATED_GEOMETRY",
+            )
+
+        return RestrictionMatchResult(
+            is_applicable=False,
+            rejection_reason="NO_TEMPORAL_OVERLAP",
+        )
+
+
+class AlertDiscoveryService:
+    """Manages discovery and ingestion of live travel alerts separate from route matching."""
+
+    @staticmethod
+    def filter_active_advisories(
+        raw_notices: list[dict[str, Any]],
+        *,
+        reference_time: datetime | None = None,
+    ) -> list[RoadRestrictionEvent]:
+        """Discovers, validates, and normalizes live advisories into typed restriction events."""
+        now = _ensure_utc(reference_time) or datetime.now(UTC)
+        events: list[RoadRestrictionEvent] = []
+
+        for item in raw_notices:
+            geom = item.get("geometry")
+            if not isinstance(geom, dict):
+                continue
+
+            eff_end = _ensure_utc(item.get("effective_end"))
+            if eff_end is not None and eff_end < now:
+                # Skip already expired notices
+                continue
+
+            r_type = RestrictionType.ROAD_CLOSURE
+            raw_type = str(item.get("restriction_type", "")).upper()
+            if raw_type in RestrictionType.__members__:
+                r_type = RestrictionType(raw_type)
+
+            events.append(
+                RoadRestrictionEvent(
+                    event_id=item.get("event_id") or uuid4(),
+                    claim_id=item.get("claim_id"),
+                    restriction_type=r_type,
+                    geometry=geom,
+                    authority_domain=item.get("authority_domain"),
+                    is_verified=bool(item.get("is_verified", True)),
+                    is_active=bool(item.get("is_active", True)),
+                    effective_start=_ensure_utc(item.get("effective_start")),
+                    effective_end=eff_end,
+                    published_at=_ensure_utc(item.get("published_at")),
+                    applicable_modes=item.get("applicable_modes")
+                    or ["car_petrol", "car_diesel", "driving", "car"],
+                    description=item.get("description"),
+                )
+            )
+
+        return events
