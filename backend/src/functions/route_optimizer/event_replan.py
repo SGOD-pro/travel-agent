@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -122,6 +122,7 @@ class EventTriggeredReplanService:
         current_time: datetime | None = None,
         require_traveler_approval: bool = True,
         auto_adopt_threshold_minutes: int | None = None,
+        lease_ttl_seconds: int = 120,
     ) -> EventReplanResult:
         """Processes a road restriction event against an active trip route.
 
@@ -200,6 +201,25 @@ class EventTriggeredReplanService:
                     is_duplicate=True,
                     reason="Restriction event was already processed for this execution",
                 )
+
+        # In-flight durable lease check: prevent concurrent duplicate computation while Phase 2 is open
+        wall_now = datetime.now(UTC)
+        if (
+            execution.lease_token is not None
+            and execution.lease_expiry is not None
+            and execution.lease_expiry > wall_now
+        ):
+            return EventReplanResult(
+                status="IN_FLIGHT_DUPLICATE",
+                is_applicable=True,
+                is_duplicate=True,
+                reason="Restriction event is currently being processed by an active worker",
+            )
+
+        replan_lease_token = uuid.uuid4()
+        execution.lease_token = replan_lease_token
+        execution.lease_expiry = wall_now + timedelta(seconds=max(1, lease_ttl_seconds))
+        execution.updated_at = wall_now
 
         match_res = ClosureAvoidanceService.match_restriction_to_route(
             active_route,
@@ -385,6 +405,15 @@ class EventTriggeredReplanService:
         await session.execute(lock_expr, {"exec_id": str(execution_id)})
         execution = (await session.execute(exec_stmt)).scalar_one()
         trip = (await session.execute(trip_stmt)).scalar_one()
+
+        if execution.lease_token != replan_lease_token:
+            raise RouteVersionConflictError(
+                f"Replan lease lost for execution {execution_id}; another worker recovered the lease"
+            )
+
+        execution.lease_token = None
+        execution.lease_expiry = None
+        execution.updated_at = datetime.now(UTC)
 
         if trip.current_route_id != active_route.id:
             raise RouteVersionConflictError(

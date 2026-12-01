@@ -35,7 +35,6 @@ from contracts.routing import (
     Point,
     RestrictionType,
     RoadRestrictionEvent,
-    RouteStatus,
 )
 from contracts.trips import TransportMode
 from functions.api.models import TripModel
@@ -92,127 +91,13 @@ async def run_combined_trace() -> dict[str, Any]:
         assert base_route_model is not None
         base_route = base_route_model.to_optimized_route()
 
-    if not base_route.legs:
-        # Hydrate a 3-stop Mysuru corridor baseline route via live ValhallaClient
-        from contracts.routing import (
-            OptimizedRoute,
-            RouteLegOutput,
-            ScheduledStopOutput,
-            SolverStatus,
-            StopType,
+    if not base_route.legs or not any(
+        leg.geometry and leg.geometry.get("coordinates") for leg in base_route.legs
+    ):
+        raise RuntimeError(
+            f"Planner-published route {base_route.id} has no real legs/geometry "
+            f"(status={base_route.status}, stops={len(base_route.stops)}, legs={len(base_route.legs)})"
         )
-
-        valhalla_live = ValhallaClient()
-        s0_id, s1_id, s2_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-        p0 = Point(latitude=12.3052, longitude=76.6552)  # Mysuru Palace
-        p1 = Point(latitude=12.4218, longitude=76.6932)  # Srirangapatna
-        p2 = Point(latitude=12.5242, longitude=76.8958)  # Mandya
-        leg0_res = await valhalla_live.route(locations=[p0, p1], mode=TransportMode.CAR_PETROL)
-        leg1_res = await valhalla_live.route(locations=[p1, p2], mode=TransportMode.CAR_PETROL)
-        t_start = datetime(2026, 11, 25, 9, 0, tzinfo=UTC)
-        t_arr1 = t_start + timedelta(seconds=leg0_res.total_travel_seconds)
-        t_dep1 = t_arr1 + timedelta(minutes=30)
-        t_arr2 = t_dep1 + timedelta(seconds=leg1_res.total_travel_seconds)
-
-        opt_baseline = OptimizedRoute(
-            id=uuid.uuid4(),
-            owner_id=owner_id,
-            trip_id=trip_id,
-            execution_id=job_id,
-            route_version=base_route.route_version + 1,
-            status=RouteStatus.FEASIBLE,
-            solver_status=SolverStatus.OPTIMAL,
-            departure_at=t_start,
-            stops=[
-                ScheduledStopOutput(
-                    id=s0_id,
-                    stop_id=s0_id,
-                    stop_order=0,
-                    name="Mysuru Palace",
-                    location=p0,
-                    stop_type=StopType.ORIGIN,
-                    planned_arrival_at=t_start,
-                    planned_departure_at=t_start,
-                    dwell_seconds=0,
-                    is_completed=True,
-                    is_must_visit=True,
-                ),
-                ScheduledStopOutput(
-                    id=s1_id,
-                    stop_id=s1_id,
-                    stop_order=1,
-                    name="Srirangapatna",
-                    location=p1,
-                    stop_type=StopType.DESTINATION,
-                    planned_arrival_at=t_arr1,
-                    planned_departure_at=t_dep1,
-                    dwell_seconds=1800,
-                    is_completed=False,
-                    is_must_visit=True,
-                ),
-                ScheduledStopOutput(
-                    id=s2_id,
-                    stop_id=s2_id,
-                    stop_order=2,
-                    name="Mandya",
-                    location=p2,
-                    stop_type=StopType.DESTINATION,
-                    planned_arrival_at=t_arr2,
-                    planned_departure_at=t_arr2,
-                    dwell_seconds=0,
-                    is_completed=False,
-                    is_must_visit=True,
-                ),
-            ],
-            legs=[
-                RouteLegOutput(
-                    id=uuid.uuid4(),
-                    leg_order=0,
-                    from_stop_id=s0_id,
-                    to_stop_id=s1_id,
-                    from_stop_name="Mysuru Palace",
-                    to_stop_name="Srirangapatna",
-                    transport_mode=TransportMode.CAR_PETROL,
-                    departure_at=t_start,
-                    arrival_at=t_arr1,
-                    distance_m=leg0_res.total_distance_m,
-                    travel_seconds=leg0_res.total_travel_seconds,
-                    geometry=leg0_res.legs[0].geometry if leg0_res.legs else leg0_res.geometry,
-                ),
-                RouteLegOutput(
-                    id=uuid.uuid4(),
-                    leg_order=1,
-                    from_stop_id=s1_id,
-                    to_stop_id=s2_id,
-                    from_stop_name="Srirangapatna",
-                    to_stop_name="Mandya",
-                    transport_mode=TransportMode.CAR_PETROL,
-                    departure_at=t_dep1,
-                    arrival_at=t_arr2,
-                    distance_m=leg1_res.total_distance_m,
-                    travel_seconds=leg1_res.total_travel_seconds,
-                    geometry=leg1_res.legs[0].geometry if leg1_res.legs else leg1_res.geometry,
-                ),
-            ],
-            total_distance_m=leg0_res.total_distance_m + leg1_res.total_distance_m,
-            total_travel_seconds=leg0_res.total_travel_seconds + leg1_res.total_travel_seconds,
-        )
-        async with session_factory() as session:
-            repo = RouteRepository(session)
-            saved_base = await repo.save_route(
-                opt_baseline,
-                owner_id=owner_id,
-                trip_id=trip_id,
-                execution_id=job_id,
-                route_version=opt_baseline.route_version,
-            )
-            trip_row = (
-                await session.execute(select(TripModel).where(TripModel.id == trip_id))
-            ).scalar_one()
-            trip_row.current_route_id = saved_base.id
-            await session.commit()
-            base_route_id = saved_base.id
-            base_route = saved_base.to_optimized_route()
 
     # 2. Controlled closure event on Leg 1 (or Leg 0 if single leg)
     target_leg = base_route.legs[1] if len(base_route.legs) > 1 else base_route.legs[0]
@@ -293,6 +178,7 @@ async def run_combined_trace() -> dict[str, Any]:
         await session.commit()
 
     assert replan_res.status == "WAITING_USER"
+    assert replan_res.parent_route_id == base_route_id
     assert replan_res.candidate_route_id is not None
     assert replan_res.question_id is not None
 
@@ -430,6 +316,7 @@ async def run_combined_trace() -> dict[str, Any]:
         "git_diff_hash": diff_hash,
         "provider_modes": plan_summary.get("provider_modes", {}),
         "closure_injection_mode": "controlled_synthetic_event",
+        "no_detour_mode": "mock_valhalla_442_infeasible",
         "live_alert_discovery": "not_exercised_separate_check",
         "planning_metrics": {
             "job_id": str(job_id),

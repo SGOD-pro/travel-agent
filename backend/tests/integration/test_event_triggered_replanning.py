@@ -41,6 +41,7 @@ from functions.api.models import TripModel, TripVersionModel
 from functions.orchestrator.execution.job_events import (
     JobEventModel,
     get_job_events,
+    record_job_event,
     stream_job_events,
 )
 from functions.orchestrator.execution.models import (
@@ -1268,3 +1269,166 @@ class TestEventTriggeredReplanningPostgres:
             evts_2, _ = await get_job_events(session, execution_id=exec_2, owner_id=owner_2, cursor=0)
             assert sum(1 for e in evts_2 if e.event_type == "ROUTE_REPLANNED") == 1
             assert sum(1 for e in evts_2 if e.event_type == "EXECUTION_SUCCEEDED") == 1
+
+    async def test_in_flight_duplicate_delivery_blocked_by_lease_and_dead_worker_recovered(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Regression 3: In-flight duplicate delivery starts only one computation; dead worker with expired lease recovers cleanly."""
+        import asyncio
+
+        owner_id = uuid.uuid4()
+        trip_id = uuid.uuid4()
+        exec_id = uuid.uuid4()
+        base_time = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
+
+        base_route_id, completed_ids, _, _ = await _setup_trip_and_baseline_route(
+            session_factory,
+            owner_id=owner_id,
+            trip_id=trip_id,
+            exec_id=exec_id,
+            base_time=base_time,
+        )
+
+        curr_loc = Point(latitude=22.5580, longitude=88.3510)
+        curr_time = base_time + timedelta(minutes=90)
+        closure_poly = {
+            "type": "Polygon",
+            "coordinates": [
+                [[88.345, 22.570], [88.348, 22.570], [88.348, 22.573], [88.345, 22.573], [88.345, 22.570]]
+            ],
+        }
+        closure_event = RoadRestrictionEvent(
+            event_id=uuid.uuid4(),
+            claim_id=None,
+            restriction_type=RestrictionType.ROAD_CLOSURE,
+            geometry=closure_poly,
+            is_verified=True,
+            is_active=True,
+            effective_start=curr_time - timedelta(minutes=30),
+            effective_end=curr_time + timedelta(hours=3),
+            published_at=curr_time - timedelta(minutes=5),
+            applicable_modes=[TransportMode.CAR_PETROL],
+            route_id=base_route_id,
+            expected_route_version=1,
+        )
+
+        provider_entered = asyncio.Event()
+        release_provider = asyncio.Event()
+        provider_call_count = 0
+        valhalla_mock = MockValhallaClient()
+        orig_route = valhalla_mock.route
+
+        async def _counted_held_route(
+            locations: list[Point],
+            mode: TransportMode | str | None = None,
+            exclude_polygons: list[list[list[float]]] | None = None,
+        ) -> Any:
+            nonlocal provider_call_count
+            provider_call_count += 1
+            provider_entered.set()
+            await release_provider.wait()
+            mode_val = TransportMode(mode) if isinstance(mode, str) else (mode or TransportMode.CAR_PETROL)
+            return await orig_route(locations, mode=mode_val, exclude_polygons=exclude_polygons)
+
+        valhalla_mock.route = _counted_held_route  # type: ignore[assignment]
+        service = EventTriggeredReplanService(valhalla_client=valhalla_mock)
+
+        async def _run_first() -> Any:
+            async with session_factory() as session:
+                res = await service.process_restriction_event(
+                    session,
+                    event=closure_event,
+                    execution_id=exec_id,
+                    owner_id=owner_id,
+                    trip_id=trip_id,
+                    current_location=curr_loc,
+                    completed_stop_ids=completed_ids,
+                    current_time=curr_time,
+                    require_traveler_approval=True,
+                )
+                await session.commit()
+                return res
+
+        first_task = asyncio.create_task(_run_first())
+        await asyncio.wait_for(provider_entered.wait(), timeout=10.0)
+
+        # Deliver same restriction again while first Valhalla call is held open
+        async with session_factory() as dup_session:
+            dup_res = await service.process_restriction_event(
+                dup_session,
+                event=closure_event,
+                execution_id=exec_id,
+                owner_id=owner_id,
+                trip_id=trip_id,
+                current_location=curr_loc,
+                completed_stop_ids=completed_ids,
+                current_time=curr_time,
+            )
+            await dup_session.commit()
+        assert dup_res.status == "IN_FLIGHT_DUPLICATE"
+        assert dup_res.is_duplicate is True
+        assert provider_call_count == 1
+
+        # Verify lock ordering against a concurrent real event producer
+        async with session_factory() as prod_session:
+            hb_evt = await record_job_event(
+                prod_session,
+                execution_id=exec_id,
+                event_type="CONCURRENT_PRODUCER_HEARTBEAT",
+                safe_payload={"source": "concurrent_producer"},
+            )
+            await prod_session.commit()
+        assert hb_evt.sequence >= 3
+
+        release_provider.set()
+        first_res = await asyncio.wait_for(first_task, timeout=10.0)
+        assert first_res.status == "WAITING_USER"
+        assert provider_call_count == 2  # 2 legs of the single first computation
+
+        # Dead worker recovery: simulate expired lease after Phase 1 committed
+        owner_r = uuid.uuid4()
+        trip_r = uuid.uuid4()
+        exec_r = uuid.uuid4()
+        base_r, comp_r, _, _ = await _setup_trip_and_baseline_route(
+            session_factory,
+            owner_id=owner_r,
+            trip_id=trip_r,
+            exec_id=exec_r,
+            base_time=base_time,
+        )
+        ev_r = closure_event.model_copy(update={"event_id": uuid.uuid4(), "route_id": base_r})
+        async with session_factory() as s:
+            await record_job_event(
+                s,
+                execution_id=exec_r,
+                event_type="RESTRICTION_DETECTED",
+                safe_payload={"event_id": str(ev_r.event_id)},
+            )
+            await record_job_event(
+                s,
+                execution_id=exec_r,
+                event_type="REPLAN_STARTED",
+                safe_payload={"event_id": str(ev_r.event_id)},
+            )
+            ex_row = (await s.execute(select(ExecutionModel).where(ExecutionModel.id == exec_r))).scalar_one()
+            ex_row.lease_token = uuid.uuid4()
+            ex_row.lease_expiry = datetime.now(UTC) - timedelta(seconds=10)
+            await s.commit()
+
+        rec_service = EventTriggeredReplanService(valhalla_client=MockValhallaClient())
+        async with session_factory() as s:
+            rec_res = await rec_service.process_restriction_event(
+                s,
+                event=ev_r,
+                execution_id=exec_r,
+                owner_id=owner_r,
+                trip_id=trip_r,
+                current_location=curr_loc,
+                completed_stop_ids=comp_r,
+                current_time=curr_time,
+                require_traveler_approval=True,
+            )
+            await s.commit()
+        assert rec_res.status == "WAITING_USER"
+        assert rec_res.candidate_route_id is not None
