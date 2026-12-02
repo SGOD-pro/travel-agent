@@ -28,7 +28,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List Trips
+         * @description Lists trips owned by the authenticated user with stable ordering and resumable job state.
+         */
+        get: operations["list_trips_api_v1_trips_get"];
         put?: never;
         /**
          * Create Trip
@@ -1713,6 +1717,48 @@ export interface components {
             /** Hard Constraints */
             hard_constraints?: string[];
         };
+        /** TripListItem */
+        TripListItem: {
+            /**
+             * Trip Id
+             * Format: uuid
+             */
+            trip_id: string;
+            /** Display Label */
+            display_label: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Current Version */
+            current_version: number;
+            state: components["schemas"]["TripState"];
+            /** Resumable Job Id */
+            resumable_job_id?: string | null;
+            /** Resumable Job Status */
+            resumable_job_status?: string | null;
+            /** Latest Job Status */
+            latest_job_status?: string | null;
+            /**
+             * Has Published Itinerary
+             * @default false
+             */
+            has_published_itinerary: boolean;
+        };
+        /** TripListResponse */
+        TripListResponse: {
+            /** Items */
+            items: components["schemas"]["TripListItem"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Has More */
+            has_more: boolean;
+        };
         /** TripResponse */
         TripResponse: {
             /**
@@ -1844,6 +1890,40 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+        };
+    };
+    list_trips_api_v1_trips_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TripListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

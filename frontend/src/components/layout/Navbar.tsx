@@ -28,6 +28,7 @@ export function Navbar() {
 
   const navLinks = [
     { name: "Explore", href: "/#journeys" },
+    { name: "Your Journeys", href: "/journeys" },
     { name: "How it works", href: "/#how-it-works" },
     { name: "About", href: "/about" },
     { name: "Contact", href: "/contact" },

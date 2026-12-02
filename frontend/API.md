@@ -9,6 +9,7 @@ Use the full paths in this table. Request and response names correspond to OpenA
 | Method and path | Request | Success | Frontend behavior |
 |---|---|---|---|
 | `GET /health` | None | `200` status, service, version | Liveness only. Use job reads for actual planning state. |
+| `GET /api/v1/trips` | Optional `limit` (1–50, default 20) and `offset` (default 0) | `200 TripListResponse` | Owner-scoped paginated trip list ordered by `updated_at DESC, id DESC` with `display_label`, `resumable_job_id`, `resumable_job_status`, `latest_job_status`, and `has_published_itinerary`. |
 | `POST /api/v1/trips` | `CreateTripRequest` (requires Bearer auth; `owner_id` derived from token) | `201 TripResponse` | Creates a versioned draft owned by the authenticated user, including briefs with missing dates. |
 | `GET /api/v1/trips/{trip_id}` | Trip ID | `200 TripResponse` | Load the current brief, version, and route ID. |
 | `POST /api/v1/trips/{trip_id}/brief` | `UpdateBriefRequest` (requires Bearer auth; owner-scoped) | `200 TripResponse` | Enforces trip ownership (`403` cross-owner, `404` missing), `expected_base_version` (`409` stale), and `command_id` idempotent replay. |
@@ -107,7 +108,7 @@ The attached `travel_agent_ui(1).zip` is a screen and state reference. Use its l
 | Full Itinerary, Partial Itinerary | Use itinerary and weather responses with route/map data where available. Keep unknown prices and unavailable geometry explicit. Request changes uses a versioned brief update (`POST /api/v1/trips/{trip_id}/brief`) and a fresh scoped plan attempt (`POST /api/v1/trips/{trip_id}/plans`). |
 | Route Map Stop Editor, Waypoint Picker | Build `RouteRequest` from verified coordinates and local waypoint edits. A public waypoint search/geocoding endpoint is absent. |
 | Route Result, Constraints Conflict | Use route detail, map, version history, and manual replan. Render actual diagnostics. A proposed remedy is a new input, with its own solve result. |
-| Your Journeys | Single-trip retrieval exists. Account-wide list, save/archive actions, and draft import have no mounted contract. |
+| Your Journeys | Wired to `GET /api/v1/trips` with pagination, sign-in/loading/empty/error states, draft editing (`/dashboard?trip_id=...`), job resume (`/dashboard?trip_id=...&job_id=...` replaying from cursor 0 on fresh sessions), and published itinerary links (`/trips/{trip_id}`). Archive, delete, and draft import remain unmounted. |
 | Media input and candidate results | Upload grants, media analysis, and candidate selection are future API work. |
 | Contact Inquiries | Use the existing Next.js support proxy or FastAPI inquiry endpoint and show the returned acknowledgement. |
 

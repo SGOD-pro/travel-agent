@@ -24,6 +24,10 @@ Next.js 16 App Router frontend for SWENA. Provides interactive multi stop itiner
 | `src/types/routing.ts` | GeoJSON and route version history domain TypeScript contracts |
 | `src/types/itinerary.ts` | TypeScript domain types for itinerary proposals, schedule, budget, weather, and editorial recommendations |
 | `src/app/trips/[id]/page.tsx` | Itinerary proposal view connected to live API contracts with schedule timeline, map, weather, candidate provenance, and budget lines |
+| `src/app/dashboard/page.tsx` | Authenticated durable trip planner wired to `POST /api/v1/trips`, `POST /api/v1/trips/{trip_id}/plans`, `job-timeline.ts` cursor polling, `pending_questions`, `?trip_id=`/`?job_id=` cross-device resume, and `/itinerary` readback without local mock fallback |
+| `src/app/journeys/page.tsx` | Your Journeys list wired to paginated `GET /api/v1/trips` with sign-in, loading, empty, error, and routing to `/dashboard` or `/trips/[id]` |
+| `e2e/dashboard-durable-planning.spec.ts` | Playwright browser acceptance suite for expired session, authenticated HITL durable planning + reconnect, and partial/no-geometry handling |
+| `e2e/your-journeys-cross-device-resume.spec.ts` | Playwright browser acceptance suite for cross-device resume from `/journeys` in a fresh context without `sessionStorage` and cross-owner isolation |
 | `e2e/route-optimization-e2e.spec.ts` | Playwright mocked UI regression test suite |
 | `e2e/route-optimization-acceptance.spec.ts` | Playwright full stack browser acceptance test suite against real services |
 | `e2e/itinerary-view.spec.ts` | Playwright browser acceptance test suite for itinerary proposal view states and invariants |

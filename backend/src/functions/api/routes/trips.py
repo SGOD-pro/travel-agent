@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.db import get_session, get_session_factory
@@ -15,7 +16,7 @@ from contracts.jobs import Job, JobStatus
 from contracts.routing import RouteMapGeoJsonResponse
 from contracts.trips import Trip, TripBrief, TripBriefDraft, TripState
 from functions.api.idempotency import IdempotencyConflictError
-from functions.api.models import TripModel
+from functions.api.models import TripModel, TripVersionModel
 from functions.api.repository import SqlAlchemyUnitOfWork, TripVersionConflictError
 from functions.api.trip_planning_service import TripNotFoundError, TripPlanningService
 from functions.orchestrator.execution.models import ExecutionModel
@@ -55,6 +56,26 @@ class TripResponse(BaseModel):
     status: str | None = None
     brief: TripBrief | TripBriefDraft | None = None
     current_route_id: uuid.UUID | None = None
+
+
+class TripListItem(BaseModel):
+    trip_id: uuid.UUID
+    display_label: str
+    updated_at: datetime
+    current_version: int
+    state: TripState
+    resumable_job_id: uuid.UUID | None = None
+    resumable_job_status: str | None = None
+    latest_job_status: str | None = None
+    has_published_itinerary: bool = False
+
+
+class TripListResponse(BaseModel):
+    items: list[TripListItem]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
 
 
 class ItineraryResponse(BaseModel):
@@ -121,6 +142,119 @@ class AcceptedPlanResponse(BaseModel):
 
 
 # --- Route Handlers ---
+
+
+RESUMABLE_JOB_STATUSES = frozenset({"CREATED", "RUNNING", "WAITING_TASKS", "WAITING_USER"})
+
+
+def _build_trip_display_label(trip_id: uuid.UUID, brief_json: dict[str, Any] | None) -> str:
+    if not isinstance(brief_json, dict):
+        return f"Trip {str(trip_id)[:8]}"
+    origin = str(brief_json.get("origin_name") or "").strip()
+    raw_dests = brief_json.get("destinations")
+    dest_names: list[str] = []
+    if isinstance(raw_dests, list):
+        for dest in raw_dests:
+            if isinstance(dest, dict) and dest.get("name"):
+                dest_names.append(str(dest["name"]).strip())
+    if origin and dest_names:
+        return f"{origin} → {', '.join(dest_names[:2])}"
+    if origin:
+        return origin
+    if dest_names:
+        return ", ".join(dest_names[:2])
+    return f"Trip {str(trip_id)[:8]}"
+
+
+@router.get("", response_model=TripListResponse)
+async def list_trips(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> TripListResponse:
+    """Lists trips owned by the authenticated user with stable ordering and resumable job state."""
+    total_stmt = select(func.count()).select_from(TripModel).where(TripModel.owner_id == current_user.id)
+    total = int((await session.execute(total_stmt)).scalar_one() or 0)
+
+    trips_stmt = (
+        select(TripModel)
+        .where(TripModel.owner_id == current_user.id)
+        .order_by(TripModel.updated_at.desc(), TripModel.id.desc())
+        .limit(limit + 1)
+        .offset(offset)
+    )
+    rows = list((await session.execute(trips_stmt)).scalars().all())
+    has_more = len(rows) > limit
+    trips = rows[:limit]
+
+    if not trips:
+        return TripListResponse(items=[], total=total, limit=limit, offset=offset, has_more=False)
+
+    trip_ids = [t.id for t in trips]
+
+    # Fetch brief snapshots for the active version of each listed trip
+    version_stmt = select(TripVersionModel).where(TripVersionModel.trip_id.in_(trip_ids))
+    version_rows = (await session.execute(version_stmt)).scalars().all()
+    briefs_by_trip_version: dict[tuple[uuid.UUID, int], dict[str, Any]] = {
+        (v.trip_id, v.version): v.brief_json for v in version_rows
+    }
+
+    # Resolve latest TRAVEL execution strictly scoped to (trip_id, current_user.id)
+    exec_stmt = (
+        select(ExecutionModel)
+        .where(
+            ExecutionModel.trip_id.in_(trip_ids),
+            ExecutionModel.owner_id == current_user.id,
+            ExecutionModel.workflow == "TRAVEL",
+        )
+        .order_by(ExecutionModel.created_at.desc(), ExecutionModel.id.desc())
+    )
+    exec_rows = (await session.execute(exec_stmt)).scalars().all()
+    latest_exec_by_trip: dict[uuid.UUID, ExecutionModel] = {}
+    for ex in exec_rows:
+        if ex.trip_id is not None and ex.trip_id not in latest_exec_by_trip:
+            latest_exec_by_trip[ex.trip_id] = ex
+
+    now = datetime.now(UTC)
+    items: list[TripListItem] = []
+    for t in trips:
+        brief_json = briefs_by_trip_version.get((t.id, t.current_version))
+        latest_exec = latest_exec_by_trip.get(t.id)
+        resumable_job_id: uuid.UUID | None = None
+        resumable_job_status: str | None = None
+        latest_job_status: str | None = latest_exec.status if latest_exec else None
+
+        if latest_exec is not None:
+            deadline = latest_exec.deadline_at
+            is_expired = deadline is not None and deadline <= now
+            if latest_exec.status in RESUMABLE_JOB_STATUSES and not is_expired:
+                resumable_job_id = latest_exec.id
+                resumable_job_status = latest_exec.status
+            elif latest_exec.status in RESUMABLE_JOB_STATUSES and is_expired:
+                latest_job_status = "EXPIRED"
+
+        items.append(
+            TripListItem(
+                trip_id=t.id,
+                display_label=_build_trip_display_label(t.id, brief_json),
+                updated_at=t.updated_at,
+                current_version=t.current_version,
+                state=TripState(t.state),
+                resumable_job_id=resumable_job_id,
+                resumable_job_status=resumable_job_status,
+                latest_job_status=latest_job_status,
+                has_published_itinerary=t.itinerary_json is not None,
+            )
+        )
+
+    return TripListResponse(
+        items=items,
+        total=total,
+        limit=limit,
+        offset=offset,
+        has_more=has_more,
+    )
 
 
 @router.post("", response_model=TripResponse, status_code=status.HTTP_201_CREATED)

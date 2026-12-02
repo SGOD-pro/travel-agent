@@ -319,7 +319,36 @@ async def test_timeline_ordering_pagination_and_rollback_consistency(session_fac
         )
         assert len(p3_events) == 1
         assert p3_events[0].sequence == 5
-        assert p3_cursor is None
+        assert p3_cursor == 5
+
+        # Page 4: empty page returns cursor unchanged
+        p4_events, p4_cursor = await get_job_events(
+            session, execution_id=job_id, cursor=p3_cursor, limit=2
+        )
+        assert p4_events == []
+        assert p4_cursor == 5
+
+    # Record one more event and prove it is read once from the empty-page cursor
+    async with session_factory() as session:
+        await record_job_event(
+            session, execution_id=job_id, event_type="EXECUTION_SUCCEEDED", safe_payload={"step": 6}
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        p5_events, p5_cursor = await get_job_events(
+            session, execution_id=job_id, cursor=p4_cursor, limit=2
+        )
+        assert len(p5_events) == 1
+        assert p5_events[0].sequence == 6
+        assert p5_events[0].event_type == "EXECUTION_SUCCEEDED"
+        assert p5_cursor == 6
+
+        p5_replay_events, p5_replay_cursor = await get_job_events(
+            session, execution_id=job_id, cursor=p5_cursor, limit=2
+        )
+        assert p5_replay_events == []
+        assert p5_replay_cursor == 6
 
     # 2. Test rollback consistency: an aborted transaction leaves zero phantom events
     async with session_factory() as session:
@@ -337,7 +366,7 @@ async def test_timeline_ordering_pagination_and_rollback_consistency(session_fac
 
     async with session_factory() as session:
         all_events, _ = await get_job_events(session, execution_id=job_id, limit=100)
-        assert len(all_events) == 5
+        assert len(all_events) == 6
         assert all(e.event_type != "PHANTOM_EVENT" for e in all_events)
 
 
