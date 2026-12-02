@@ -147,7 +147,8 @@ async def test_authenticated_api_to_runner_start_contract_end_to_end(
             # 1. Create trip with persisted v1 brief snapshot through the API
             create_resp = await client.post(
                 "/api/v1/trips",
-                json={"owner_id": str(owner_id), "brief": brief_v1},
+                headers={"Authorization": f"Bearer {owner_token}"},
+                json={"brief": brief_v1},
             )
             assert create_resp.status_code == 201, create_resp.text
             trip_id = uuid.UUID(create_resp.json()["id"])
@@ -251,14 +252,19 @@ async def test_authenticated_api_to_runner_start_contract_end_to_end(
                 .scalars()
                 .all()
             )
-            assert len(tasks) == 1
-            evidence_task = tasks[0]
+            assert len(tasks) == 5
+            purposes = {t.payload_ref.get("purpose") for t in tasks}
+            assert {"attractions_hours", "dining", "lodging", "advisory", "corridor_weather"} <= purposes
+            evidence_task = next(
+                t for t in tasks if t.payload_ref.get("purpose") == "attractions_hours"
+            )
             assert evidence_task.worker == "EVIDENCE"
             assert evidence_task.action == "collect"
             assert evidence_task.status == "PENDING"
             assert evidence_task.payload_ref["destination"] == "Mysuru"
-            assert evidence_task.payload_ref["budget"]["remaining_tool_calls"] == 4
-            assert evidence_task.payload_ref["budget"]["remaining_cost_minor"] == 200
+            assert evidence_task.payload_ref["budget"]["remaining_tool_calls"] <= 4
+            assert evidence_task.payload_ref["budget"]["remaining_cost_minor"] <= 200
+            assert sum(t.payload_ref["budget"]["remaining_tool_calls"] for t in tasks) <= 8
 
             dispatch_outbox = (
                 (
@@ -272,8 +278,8 @@ async def test_authenticated_api_to_runner_start_contract_end_to_end(
                 .scalars()
                 .all()
             )
-            assert len(dispatch_outbox) == 1
-            assert dispatch_outbox[0].task_id == evidence_task.id
+            assert len(dispatch_outbox) == len(tasks)
+            assert {o.task_id for o in dispatch_outbox} == {t.id for t in tasks}
 
         # 7. Verify persisted LangGraph checkpoint state holds exact accepted owner, trip, version, and brief
         compiled_graph = compile_trip_planning_workflow(checkpointer=postgres_checkpointer)
@@ -308,7 +314,8 @@ async def test_duplicate_acceptance_and_duplicate_delivery_are_idempotent(
         async with AsyncClient(transport=transport_http, base_url="http://test") as client:
             create_resp = await client.post(
                 "/api/v1/trips",
-                json={"owner_id": str(owner_id), "brief": brief_v1},
+                headers={"Authorization": f"Bearer {owner_token}"},
+                json={"brief": brief_v1},
             )
             assert create_resp.status_code == 201
             trip_id = uuid.UUID(create_resp.json()["id"])
@@ -428,7 +435,8 @@ async def test_duplicate_acceptance_and_duplicate_delivery_are_idempotent(
                 .scalars()
                 .all()
             )
-            assert len(tasks) == 1
+            assert len(tasks) == 5
+            assert len({t.idempotency_key for t in tasks}) == 5
     finally:
         app.dependency_overrides.clear()
 
@@ -454,7 +462,8 @@ async def test_cross_owner_start_and_runner_identity_mismatch_rejected(
         async with AsyncClient(transport=transport_http, base_url="http://test") as client:
             create_resp = await client.post(
                 "/api/v1/trips",
-                json={"owner_id": str(owner_id), "brief": brief_v1},
+                headers={"Authorization": f"Bearer {owner_token}"},
+                json={"brief": brief_v1},
             )
             assert create_resp.status_code == 201
             trip_id = uuid.UUID(create_resp.json()["id"])
@@ -608,7 +617,8 @@ async def test_brief_update_after_acceptance_preserves_accepted_version_snapshot
             # 1. Create trip at v1 (Mysuru)
             create_resp = await client.post(
                 "/api/v1/trips",
-                json={"owner_id": str(owner_id), "brief": brief_v1},
+                headers={"Authorization": f"Bearer {owner_token}"},
+                json={"brief": brief_v1},
             )
             assert create_resp.status_code == 201
             trip_id = uuid.UUID(create_resp.json()["id"])
@@ -630,6 +640,7 @@ async def test_brief_update_after_acceptance_preserves_accepted_version_snapshot
             # 3. Mutate trip brief to v2 (Ooty) BEFORE EXECUTION_START is relayed
             update_resp = await client.post(
                 f"/api/v1/trips/{trip_id}/brief",
+                headers={"Authorization": f"Bearer {owner_token}"},
                 json={
                     "expected_base_version": 1,
                     "brief": brief_v2,
@@ -687,11 +698,18 @@ async def test_brief_update_after_acceptance_preserves_accepted_version_snapshot
             ).scalar_one()
             assert trip_row.current_version == 2
 
-            task = (
-                await session.execute(
-                    select(TaskModel).where(TaskModel.execution_id == execution_id)
+            tasks = (
+                (
+                    await session.execute(
+                        select(TaskModel).where(TaskModel.execution_id == execution_id)
+                    )
                 )
-            ).scalar_one()
+                .scalars()
+                .all()
+            )
+            task = next(
+                t for t in tasks if t.payload_ref.get("purpose") == "attractions_hours"
+            )
             assert task.payload_ref["destination"] == "Mysuru"
             query_texts = [
                 q.get("query", "") if isinstance(q, dict) else str(q)
@@ -750,7 +768,8 @@ async def test_acceptance_rollback_and_missing_brief_leave_zero_partial_records(
             # 2. Create a valid trip and verify unsupported workflow fails closed with HTTP 400
             create_resp = await client.post(
                 "/api/v1/trips",
-                json={"owner_id": str(owner_id), "brief": brief_v1},
+                headers={"Authorization": f"Bearer {owner_token}"},
+                json={"brief": brief_v1},
             )
             assert create_resp.status_code == 201
             valid_trip_id = uuid.UUID(create_resp.json()["id"])

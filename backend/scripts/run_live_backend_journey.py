@@ -596,7 +596,6 @@ async def main() -> None:
     # Origin: Mysuru (12.2958, 76.6394)
     # Destinations: Srirangapatna (12.4218, 76.6932), Mandya (12.5230, 76.8970)
     create_trip_payload = {
-        "owner_id": str(owner_id),
         "brief": {
             "origin_name": "Mysuru",
             "origin_lat": 12.2958,

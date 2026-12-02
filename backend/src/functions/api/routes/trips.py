@@ -38,7 +38,6 @@ UowDep = Annotated[SqlAlchemyUnitOfWork, Depends(get_uow)]
 
 
 class CreateTripRequest(BaseModel):
-    owner_id: uuid.UUID
     brief: TripBrief | TripBriefDraft
 
 
@@ -128,10 +127,11 @@ class AcceptedPlanResponse(BaseModel):
 async def create_trip(
     request: CreateTripRequest,
     uow: UowDep,
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> TripResponse:
-    """Creates a new Trip aggregate and persists its initial version (v1)."""
+    """Creates a new Trip aggregate owned by the authenticated user and persists its initial version (v1)."""
     async with uow:
-        trip = Trip(owner_id=request.owner_id, current_version=0, state=TripState.DRAFT)
+        trip = Trip(owner_id=current_user.id, current_version=0, state=TripState.DRAFT)
         await uow.trips.save(trip)
 
         command_id = uuid.uuid4()
@@ -189,11 +189,12 @@ async def update_trip_brief(
     trip_id: uuid.UUID,
     request: UpdateBriefRequest,
     uow: UowDep,
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> TripResponse:
     """Updates the trip brief with atomic optimistic locking.
 
-    Returns 409 Conflict if expected_base_version does not match current_version.
-    Deduplicates repeated command_id requests idempotently.
+    Enforces trip ownership, returns 409 Conflict if expected_base_version does not match
+    current_version, and deduplicates repeated command_id requests idempotently.
     """
     async with uow:
         trip = await uow.trips.get_by_id(trip_id)
@@ -201,6 +202,11 @@ async def update_trip_brief(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Trip {trip_id} not found",
+            )
+        if trip.owner_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access forbidden: trip {trip_id} belongs to another tenant",
             )
 
         try:
