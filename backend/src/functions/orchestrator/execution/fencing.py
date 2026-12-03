@@ -236,7 +236,11 @@ class WorkerFencingService:
 
         # Eligible for claim: execute atomic fenced claim update
         new_lease_token = uuid.uuid4()
-        new_lease_expiry = now + timedelta(seconds=lease_seconds)
+        new_lease_expiry = min(
+            now + timedelta(seconds=lease_seconds),
+            execution.deadline_at,
+            task.deadline_at,
+        )
 
         claim_sql = text(
             """
@@ -382,7 +386,11 @@ class WorkerFencingService:
             RETURNING id, lease_expiry;
             """
         )
-        new_expiry = now + timedelta(seconds=extension_seconds)
+        new_expiry = min(
+            now + timedelta(seconds=extension_seconds),
+            execution.deadline_at,
+            task.deadline_at,
+        )
         async with self._session.begin_nested():
             res = await self._session.execute(
                 renew_sql,

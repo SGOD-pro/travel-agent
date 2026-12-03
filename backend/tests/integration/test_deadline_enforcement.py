@@ -414,7 +414,7 @@ async def test_expired_required_task_fails_execution_via_recovery_and_reconcilia
             req_row.deadline_at = datetime(2000, 1, 1, tzinfo=UTC)
 
     recovery = TaskRecoveryService(session_factory=session_factory)
-    rec_summary = await recovery.recover_expired_leases(batch_size=10)
+    rec_summary = await recovery.recover_expired_leases(batch_size=10, execution_id=exec_id)
     assert req_id in rec_summary.recovered_failed
 
     reconciler = CompletionReconciliationService(session_factory=session_factory)
@@ -434,3 +434,62 @@ async def test_expired_required_task_fails_execution_via_recovery_and_reconcilia
         exec_row = await session.get(ExecutionModel, exec_id)
         assert exec_row is not None
         assert exec_row.status == "FAILED"
+
+
+@pytest.mark.asyncio
+async def test_claimed_task_lease_capped_at_deadline_and_recovered_on_expiry(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """claim_task caps lease_expiry at task.deadline_at and TaskRecoveryService recovers expired CLAIMED tasks."""
+    now = datetime.now(UTC)
+    exec_id = await _seed_execution(session_factory, deadline_at=now + timedelta(hours=1))
+    task_id = uuid.uuid4()
+
+    runner = GraphRunnerService(session_factory=session_factory)
+    await runner.handle_execution_start(
+        event={"execution_id": str(exec_id), "input": {"trip": "test"}},
+        graph=_SingleBatchGraph(
+            tasks=[
+                {
+                    "task_id": str(task_id),
+                    "worker": "EVIDENCE",
+                    "action": "opt",
+                    "deadline_seconds": 30,
+                    "payload": {"is_required": False},
+                }
+            ]
+        ),
+    )
+
+    async with session_factory() as session:
+        t_row = await session.get(TaskModel, task_id)
+        assert t_row is not None
+        task_deadline = t_row.deadline_at
+
+        fencing = WorkerFencingService(session)
+        claim = await fencing.claim_task(
+            message={
+                "task_id": str(task_id),
+                "execution_id": str(exec_id),
+                "worker": "EVIDENCE",
+                "action": "opt",
+                "attempt": 0,
+                "context_version": 1,
+            },
+            worker="EVIDENCE",
+            action="opt",
+            lease_seconds=300,
+        )
+        assert claim.lease_expiry <= task_deadline
+
+    # Expire task.deadline_at while lease_expiry is still in the future (simulate active worker past deadline)
+    async with session_factory() as session:
+        async with session.begin():
+            t_exp = await session.get(TaskModel, task_id)
+            assert t_exp is not None
+            t_exp.deadline_at = now - timedelta(seconds=5)
+            t_exp.lease_expiry = now + timedelta(seconds=120)
+
+    recovery = TaskRecoveryService(session_factory=session_factory)
+    rec_summary = await recovery.recover_expired_leases(batch_size=10, execution_id=exec_id)
+    assert task_id in rec_summary.recovered_failed

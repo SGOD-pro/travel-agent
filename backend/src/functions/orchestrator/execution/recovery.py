@@ -368,7 +368,13 @@ class TaskRecoveryService:
                         & TaskModel.lease_expiry.is_not(None)
                         & (TaskModel.lease_expiry <= now)
                     ),
-                    ((TaskModel.status == "PENDING") & (TaskModel.deadline_at <= now)),
+                    (
+                        TaskModel.status.in_(["PENDING", "CLAIMED", "RUNNING"])
+                        & (
+                            (TaskModel.deadline_at <= now)
+                            | (ExecutionModel.deadline_at <= now)
+                        )
+                    ),
                     (
                         (TaskModel.status == "PENDING")
                         & (
@@ -376,7 +382,6 @@ class TaskRecoveryService:
                                 ["CANCELLED", "COMPLETED", "SUCCEEDED", "FAILED", "PARTIAL"]
                             )
                             | ExecutionModel.cancelled_at.is_not(None)
-                            | (ExecutionModel.deadline_at <= now)
                         )
                     ),
                 )
