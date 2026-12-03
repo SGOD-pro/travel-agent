@@ -187,6 +187,9 @@ class QueryPlanningService:
             raw_prefs = brief.get("traveler_preferences", [])
             if isinstance(raw_prefs, list):
                 traveler_prefs = [str(x).strip() for x in raw_prefs if x and str(x).strip()]
+            raw_hc = brief.get("hard_constraints", [])
+            if isinstance(raw_hc, list):
+                traveler_prefs.extend(str(x).strip() for x in raw_hc if x and str(x).strip())
             start_date_val = brief.get("start_date")
             budget_tier = str(brief.get("budget_tier") or "MODERATE").upper()
 
@@ -638,7 +641,11 @@ class QueryPlanningService:
             "secret",
             "off the beaten path",
         )
-        return any(any(kw in str(p).lower() for kw in hidden_keywords) for p in raw_prefs)
+        return any(
+            any(kw in str(p).lower() for kw in hidden_keywords)
+            and not any(neg in str(p).lower() for neg in ("no ", "without ", "avoid ", "exclude "))
+            for p in raw_prefs
+        )
 
     @classmethod
     def plan_hidden_place_queries(
@@ -732,10 +739,16 @@ class QueryPlanningService:
     def has_explicit_food_intent(cls, brief: dict[str, Any] | TripBrief) -> bool:
         """Determines whether a trip brief explicitly requests local food or dining research."""
         if isinstance(brief, TripBrief):
-            raw_prefs = list(brief.dietary_preferences) + list(brief.traveler_preferences)
+            raw_prefs = (
+                list(brief.dietary_preferences)
+                + list(brief.traveler_preferences)
+                + list(brief.hard_constraints)
+            )
         elif isinstance(brief, dict):
-            raw_prefs = list(brief.get("dietary_preferences") or []) + list(
-                brief.get("traveler_preferences") or []
+            raw_prefs = (
+                list(brief.get("dietary_preferences") or [])
+                + list(brief.get("traveler_preferences") or [])
+                + list(brief.get("hard_constraints") or [])
             )
         else:
             raw_prefs = []
@@ -748,8 +761,18 @@ class QueryPlanningService:
             "dish",
             "street food",
             "local food",
+            "meal",
+            "dietary",
+            "halal",
+            "kosher",
+            "vegan",
+            "vegetarian",
         )
-        return any(any(kw in str(p).lower() for kw in food_keywords) for p in raw_prefs)
+        return any(
+            any(kw in str(p).lower() for kw in food_keywords)
+            and not any(neg in str(p).lower() for neg in ("no ", "without ", "avoid ", "exclude "))
+            for p in raw_prefs
+        )
 
     @classmethod
     def plan_food_queries(
@@ -774,7 +797,11 @@ class QueryPlanningService:
         if isinstance(brief, TripBrief):
             destinations = [d.name.strip() for d in brief.destinations if d.name and d.name.strip()]
             dietary = list(brief.dietary_preferences)
-            traveler_prefs = list(brief.dietary_preferences) + list(brief.traveler_preferences)
+            traveler_prefs = (
+                list(brief.dietary_preferences)
+                + list(brief.traveler_preferences)
+                + list(brief.hard_constraints)
+            )
         elif isinstance(brief, dict):
             raw_dests = brief.get("destinations", [])
             if isinstance(raw_dests, list):
@@ -793,6 +820,9 @@ class QueryPlanningService:
             raw_prefs = brief.get("traveler_preferences", [])
             if isinstance(raw_prefs, list):
                 traveler_prefs = [str(x).strip() for x in raw_prefs if x and str(x).strip()]
+            raw_hc = brief.get("hard_constraints", [])
+            if isinstance(raw_hc, list):
+                traveler_prefs.extend(str(x).strip() for x in raw_hc if x and str(x).strip())
 
         # Food preferences context
         diet_context = ""
@@ -804,7 +834,18 @@ class QueryPlanningService:
                 for p in traveler_prefs
                 if any(
                     k in str(p).lower()
-                    for k in ("food", "dining", "cuisine", "street", "sweet", "veg", "dish")
+                    for k in (
+                        "food",
+                        "dining",
+                        "cuisine",
+                        "street",
+                        "sweet",
+                        "veg",
+                        "dish",
+                        "halal",
+                        "kosher",
+                        "vegan",
+                    )
                 )
             ]
             if food_terms:

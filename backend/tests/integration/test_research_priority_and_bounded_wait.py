@@ -47,7 +47,9 @@ async def _seed_execution(
 
 
 @pytest.mark.asyncio
-async def test_explicit_food_and_hidden_place_hard_constraints_are_required_while_preferences_stay_optional() -> None:
+async def test_explicit_food_and_hidden_place_hard_constraints_are_required_while_preferences_stay_optional(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     """Explicit hard_constraints for food/hidden places produce is_required=True; soft preferences stay optional."""
     exec_id = str(uuid.uuid4())
     # Case 1: hard_constraints demands local food and hidden places
@@ -67,6 +69,7 @@ async def test_explicit_food_and_hidden_place_hard_constraints_are_required_whil
         },
         "laya_decisions": [],
         "bypass_laya": True,
+        "_session_factory": session_factory,
     }
     out_hard = await route_evidence_decision_node(state_hard)  # type: ignore[arg-type]
     tasks_hard = {t["payload"]["purpose"]: t["payload"] for t in out_hard["pending_tasks"]}
@@ -93,6 +96,7 @@ async def test_explicit_food_and_hidden_place_hard_constraints_are_required_whil
         },
         "laya_decisions": [],
         "bypass_laya": True,
+        "_session_factory": session_factory,
     }
     out_pref = await route_evidence_decision_node(state_pref)  # type: ignore[arg-type]
     tasks_pref = {t["payload"]["purpose"]: t["payload"] for t in out_pref["pending_tasks"]}
