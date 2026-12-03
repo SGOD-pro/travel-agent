@@ -666,9 +666,19 @@ class CompletionReconciliationService:
                             )
                             if active_graph is not None:
                                 cfg = {"configurable": {"thread_id": str(execution_id)}}
-                                skipped_items = [
+                                existing_state = await active_graph.aget_state(config=cfg)
+                                existing_skipped = list(
+                                    (existing_state.values or {}).get("skipped_research_areas", [])
+                                    if existing_state and existing_state.values
+                                    else []
+                                )
+                                skipped_items = existing_skipped + [
                                     {"area": p, "purpose": p, "reason": "optional_research_wait_elapsed"}
                                     for p in missing_purposes
+                                    if not any(
+                                        isinstance(x, dict) and x.get("purpose") == p
+                                        for x in existing_skipped
+                                    )
                                 ]
                                 await active_graph.aupdate_state(
                                     config=cfg,
@@ -678,6 +688,9 @@ class CompletionReconciliationService:
                                         "skipped_research_areas": skipped_items,
                                     },
                                 )
+                                cp = getattr(active_graph, "checkpointer", None)
+                                if cp is not None and hasattr(cp, "flush"):
+                                    await cp.flush(session, str(execution_id))
 
                         if execution.workflow in (
                             "ROUTE_OPTIMIZATION",
@@ -871,7 +884,6 @@ class CompletionReconciliationService:
         graph: Any | None = None,
     ) -> ReconciliationResult | None:
         """Atomically verifies and resumes a single WAITING_TASKS execution without mutating task_outputs."""
-        active_graph = graph if graph is not None else self._default_graph
         async with self._session_factory() as session:
             async with session.begin():
                 exec_stmt = (
@@ -882,6 +894,11 @@ class CompletionReconciliationService:
                 execution = (await session.execute(exec_stmt)).scalar_one_or_none()
                 if execution is None or execution.status != "WAITING_TASKS":
                     return None
+                if execution.cancelled_at is not None or (
+                    execution.deadline_at is not None and execution.deadline_at <= now
+                ):
+                    return None
+                active_graph = self._resolve_graph(execution.workflow, explicit_graph=graph)
 
                 batch_task_ids = await self._get_active_batch_task_ids(session, execution.id)
                 all_tasks_stmt = select(TaskModel).where(TaskModel.execution_id == execution.id)
@@ -939,9 +956,19 @@ class CompletionReconciliationService:
                     )
                     if active_graph is not None:
                         cfg = {"configurable": {"thread_id": str(execution.id)}}
-                        skipped_items = [
+                        existing_state = await active_graph.aget_state(config=cfg)
+                        existing_skipped = list(
+                            (existing_state.values or {}).get("skipped_research_areas", [])
+                            if existing_state and existing_state.values
+                            else []
+                        )
+                        skipped_items = existing_skipped + [
                             {"area": p, "purpose": p, "reason": "optional_research_wait_elapsed"}
                             for p in missing_purposes
+                            if not any(
+                                isinstance(x, dict) and x.get("purpose") == p
+                                for x in existing_skipped
+                            )
                         ]
                         await active_graph.aupdate_state(
                             config=cfg,
@@ -951,6 +978,9 @@ class CompletionReconciliationService:
                                 "skipped_research_areas": skipped_items,
                             },
                         )
+                        cp = getattr(active_graph, "checkpointer", None)
+                        if cp is not None and hasattr(cp, "flush"):
+                            await cp.flush(session, str(execution.id))
 
                 execution.status = "RUNNING"
                 execution.updated_at = now

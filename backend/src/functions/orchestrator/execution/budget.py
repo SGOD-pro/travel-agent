@@ -130,6 +130,7 @@ async def reserve_route_fallback_attempt(
     remaining = int(rf.get("remaining_attempts", max_attempts_cap))
     reserved = int(rf.get("reserved_attempts", 0))
     if remaining - reserved < 1:
+        await session.rollback()
         return None, "budget_exhausted"
 
     res_id = reservation_id or str(uuid.uuid4())
@@ -350,6 +351,7 @@ async def reserve_budget_entry(
     available_cost = remaining_cost - reserved_cost
 
     if available_calls < 1 or available_cost < cost_minor:
+        await session.rollback()
         return None
 
     res_id = reservation_id or str(uuid.uuid4())

@@ -167,6 +167,8 @@ class EvidenceCollectorService:
                 "reservations": {},
             }
             await self._session.commit()
+        else:
+            await self._session.rollback()
 
     async def reserve_budget(
         self,
