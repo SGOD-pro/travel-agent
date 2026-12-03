@@ -641,6 +641,20 @@ class GraphRunnerService:
                         graph_advanced=False,
                     )
 
+                # Terminal state barrier check (do not overwrite an already-won terminal outcome)
+                if execution.status in ("SUCCEEDED", "PARTIAL", "FAILED") or (
+                    execution.status == "SUPERSEDED" and state_values.get("status") != "SUPERSEDED"
+                ):
+                    execution.lease_token = None
+                    execution.lease_expiry = None
+                    if checkpointer and hasattr(checkpointer, "discard"):
+                        checkpointer.discard(str(execution_id))
+                    return GraphRunnerResult(
+                        execution_id=execution_id,
+                        status=execution.status,
+                        graph_advanced=False,
+                    )
+
                 # Deadline barrier check
                 if execution.deadline_at and execution.deadline_at <= now:
                     execution.status = "FAILED"
