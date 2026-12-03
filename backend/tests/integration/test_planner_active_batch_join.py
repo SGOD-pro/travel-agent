@@ -485,3 +485,207 @@ async def test_standalone_optimizer_completion_still_works(
         exec_row = await session.get(ExecutionModel, exec_id)
         assert exec_row is not None
         assert exec_row.status == "SUCCEEDED"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_replay_with_existing_task_id_and_empty_dispatch(
+    session_factory: async_sessionmaker,
+    postgres_checkpointer: Any,
+) -> None:
+    """Replaying a dispatch with an existing task ID must not strand or duplicate resumes."""
+    exec_id = await _seed_execution(session_factory, workflow="TRAVEL")
+    req_1_id = uuid.uuid4()
+
+    graph = _FakeGraph(
+        stages={
+            0: [
+                {
+                    "task_id": str(req_1_id),
+                    "worker": "EVIDENCE",
+                    "action": "collect_1",
+                    "idempotency_key": f"{exec_id}:collect_1:fixed",
+                    "payload": {"is_required": True},
+                }
+            ],
+            1: [],
+        }
+    )
+
+    runner = GraphRunnerService(session_factory=session_factory)
+    res1 = await runner.handle_execution_start(
+        event={"execution_id": str(exec_id), "input": {"trip": "test"}},
+        graph=graph,
+    )
+    assert res1.status == "WAITING_TASKS"
+    assert res1.task_ids == [req_1_id]
+
+    # Replay handle_execution_resume while WAITING_TASKS: must not create empty wait or duplicate resume
+    res_replay = await runner.handle_execution_resume(
+        event={"execution_id": str(exec_id)},
+        graph=graph,
+    )
+    assert res_replay.status == "WAITING_TASKS"
+    assert res_replay.graph_advanced is False
+
+
+@pytest.mark.asyncio
+async def test_late_completion_from_previous_batch_racing_timed_join(
+    session_factory: async_sessionmaker,
+    postgres_checkpointer: Any,
+) -> None:
+    """Late completion from batch 1 during batch 2 WAITING_TASKS cannot release/fail batch 2 or change coverage."""
+    exec_id = await _seed_execution(session_factory, workflow="TRAVEL")
+    req_1_id = uuid.uuid4()
+    opt_1_id = uuid.uuid4()
+    req_2_id = uuid.uuid4()
+
+    graph = _FakeGraph(
+        stages={
+            0: [
+                {
+                    "task_id": str(req_1_id),
+                    "worker": "EVIDENCE",
+                    "action": "collect_req_1",
+                    "payload": {"is_required": True, "purpose": "req_1"},
+                },
+                {
+                    "task_id": str(opt_1_id),
+                    "worker": "EVIDENCE",
+                    "action": "collect_opt_1",
+                    "payload": {
+                        "is_required": False,
+                        "purpose": "opt_1",
+                        "bounded_wait_seconds": 0.0,
+                    },
+                },
+            ],
+            1: [
+                {
+                    "task_id": str(req_2_id),
+                    "worker": "OPTIMIZER",
+                    "action": "solve",
+                    "payload": {"is_required": True, "purpose": "opt_stage_2"},
+                }
+            ],
+            2: [],
+        }
+    )
+
+    runner = GraphRunnerService(session_factory=session_factory)
+    reconciler = CompletionReconciliationService(session_factory=session_factory)
+
+    await runner.handle_execution_start(
+        event={"execution_id": str(exec_id), "input": {"trip": "test"}},
+        graph=graph,
+    )
+    await _mark_task_status(session_factory, req_1_id, "COMPLETED")
+    await reconciler.reconcile_task_event(
+        event={
+            "event_id": str(uuid.uuid4()),
+            "task_id": str(req_1_id),
+            "execution_id": str(exec_id),
+            "attempt": 0,
+            "event_type": "TASK_COMPLETED",
+            "output": {"ok": True},
+        },
+        graph=graph,
+    )
+    await reconciler.check_and_resume_bounded_joins(execution_id=exec_id, graph=graph)
+
+    # Enter batch 2 (req_2_id is PENDING)
+    res2 = await runner.handle_execution_resume(event={"execution_id": str(exec_id)}, graph=graph)
+    assert res2.status == "WAITING_TASKS"
+    assert res2.task_ids == [req_2_id]
+
+    # Late completion of batch 1's opt_1_id arrives while batch 2 is WAITING_TASKS
+    await _mark_task_status(session_factory, opt_1_id, "COMPLETED")
+    late_res = await reconciler.reconcile_task_event(
+        event={
+            "event_id": str(uuid.uuid4()),
+            "task_id": str(opt_1_id),
+            "execution_id": str(exec_id),
+            "attempt": 0,
+            "event_type": "TASK_COMPLETED",
+            "output": {"late_opt": True},
+        },
+        graph=graph,
+    )
+    assert late_res.graph_resumed is False
+
+    # Timed join check while req_2_id is still PENDING must not resume
+    timed_res = await reconciler.check_and_resume_bounded_joins(execution_id=exec_id, graph=graph)
+    assert timed_res == []
+
+    # Now complete req_2_id -> exactly one EXECUTION_RESUME for batch 2
+    await _mark_task_status(session_factory, req_2_id, "COMPLETED")
+    rec2 = await reconciler.reconcile_task_event(
+        event={
+            "event_id": str(uuid.uuid4()),
+            "task_id": str(req_2_id),
+            "execution_id": str(exec_id),
+            "attempt": 0,
+            "event_type": "TASK_COMPLETED",
+            "output": {"route": "ok"},
+        },
+        graph=graph,
+    )
+    assert rec2.graph_resumed is True
+
+
+@pytest.mark.asyncio
+async def test_legacy_waiting_tasks_without_task_ids_falls_back_cleanly(
+    session_factory: async_sessionmaker,
+    postgres_checkpointer: Any,
+) -> None:
+    """Legacy TASKS_DISPATCHED events without task_ids fall back to execution-wide task scoping."""
+    exec_id = await _seed_execution(session_factory, workflow="TRAVEL")
+    task_id = uuid.uuid4()
+    now = datetime.now(UTC)
+
+    async with session_factory() as session:
+        async with session.begin():
+            exec_row = await session.get(ExecutionModel, exec_id)
+            assert exec_row is not None
+            exec_row.status = "WAITING_TASKS"
+            session.add(
+                TaskModel(
+                    id=task_id,
+                    execution_id=exec_id,
+                    worker="EVIDENCE",
+                    action="collect_legacy",
+                    payload_ref={"is_required": True},
+                    input_hash="legacy_hash",
+                    idempotency_key=f"{exec_id}:legacy",
+                    attempt=0,
+                    max_attempts=3,
+                    context_version=1,
+                    status="COMPLETED",
+                    deadline_at=now + timedelta(hours=1),
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            session.add(
+                JobEventModel(
+                    id=uuid.uuid4(),
+                    execution_id=exec_id,
+                    sequence=1,
+                    event_type="TASKS_DISPATCHED",
+                    safe_payload={"count": 1, "status": "WAITING_TASKS"},
+                    timestamp=now,
+                )
+            )
+
+    reconciler = CompletionReconciliationService(session_factory=session_factory)
+    res = await reconciler.reconcile_task_event(
+        event={
+            "event_id": str(uuid.uuid4()),
+            "task_id": str(task_id),
+            "execution_id": str(exec_id),
+            "attempt": 0,
+            "event_type": "TASK_COMPLETED",
+            "output": {"ok": True},
+        },
+        graph=None,
+    )
+    assert res.graph_resumed is True
