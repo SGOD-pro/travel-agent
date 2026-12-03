@@ -741,8 +741,21 @@ class GraphRunnerService:
                             if task_spec.get("task_id")
                             else uuid.uuid4()
                         )
-                        task_deadline = execution.deadline_at or (
-                            now + timedelta(seconds=int(task_spec.get("deadline_seconds", 3600)))
+                        worker_name = str(task_spec.get("worker", "EVIDENCE"))
+                        is_optional = (
+                            worker_name not in ("OPTIMIZER", "ROUTE_OPTIMIZER")
+                            and "is_required" in task_payload
+                            and not bool(task_payload["is_required"])
+                        )
+                        raw_deadline = task_spec.get("deadline_seconds")
+                        task_seconds = float(3600 if raw_deadline is None else raw_deadline)
+                        if is_optional:
+                            task_seconds = min(task_seconds, 45.0)
+                        computed_task_deadline = now + timedelta(seconds=task_seconds)
+                        task_deadline = (
+                            min(execution.deadline_at, computed_task_deadline)
+                            if execution.deadline_at is not None
+                            else computed_task_deadline
                         )
                         task_row = TaskModel(
                             id=task_id,
