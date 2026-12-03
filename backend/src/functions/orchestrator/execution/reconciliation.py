@@ -22,6 +22,7 @@ from functions.orchestrator.execution.job_events import record_job_event
 from functions.orchestrator.execution.models import (
     CompletionReceiptModel,
     ExecutionModel,
+    JobEventModel,
     OutboxEventModel,
     TaskModel,
     WorkerResultModel,
@@ -163,6 +164,29 @@ class CompletionReconciliationService:
             self._workflow_graphs[workflow] = g
             return g
         return self._default_graph
+
+    async def _get_active_batch_task_ids(
+        self,
+        session: AsyncSession,
+        execution_id: uuid.UUID,
+    ) -> list[uuid.UUID] | None:
+        """Returns task IDs of the latest dispatched wait batch, or None for legacy jobs."""
+        stmt = (
+            select(JobEventModel)
+            .where(
+                JobEventModel.execution_id == execution_id,
+                JobEventModel.event_type == "TASKS_DISPATCHED",
+            )
+            .order_by(JobEventModel.sequence.desc(), JobEventModel.id.desc())
+            .limit(1)
+        )
+        latest_dispatch = (await session.execute(stmt)).scalar_one_or_none()
+        if latest_dispatch is None or not isinstance(latest_dispatch.safe_payload, dict):
+            return None
+        raw_ids = latest_dispatch.safe_payload.get("task_ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            return None
+        return [uuid.UUID(str(tid)) for tid in raw_ids]
 
     async def reconcile_task_event(
         self,
@@ -504,7 +528,10 @@ class CompletionReconciliationService:
                 )
 
                 # Phase 7: Explicit Join with Bounded Wait and Coverage Gap Handling
+                batch_task_ids = await self._get_active_batch_task_ids(session, execution_id)
                 all_tasks_stmt = select(TaskModel).where(TaskModel.execution_id == execution_id)
+                if batch_task_ids is not None:
+                    all_tasks_stmt = all_tasks_stmt.where(TaskModel.id.in_(batch_task_ids))
                 all_exec_tasks = list((await session.execute(all_tasks_stmt)).scalars().all())
 
                 def _is_required(t: TaskModel) -> bool:
@@ -805,7 +832,10 @@ class CompletionReconciliationService:
 
         for execution in executions:
             async with self._session_factory() as session:
+                batch_task_ids = await self._get_active_batch_task_ids(session, execution.id)
                 all_tasks_stmt = select(TaskModel).where(TaskModel.execution_id == execution.id)
+                if batch_task_ids is not None:
+                    all_tasks_stmt = all_tasks_stmt.where(TaskModel.id.in_(batch_task_ids))
                 all_tasks = list((await session.execute(all_tasks_stmt)).scalars().all())
                 if not all_tasks:
                     continue

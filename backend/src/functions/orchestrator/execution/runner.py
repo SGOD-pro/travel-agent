@@ -458,12 +458,32 @@ class GraphRunnerService:
 
                 # Check if still waiting for tasks
                 if execution.status == "WAITING_TASKS":
-                    active_tasks_res = await session.execute(
-                        select(sa.func.count(TaskModel.id)).where(
-                            TaskModel.execution_id == execution_id,
-                            TaskModel.status.in_(["PENDING", "CLAIMED", "RUNNING"]),
+                    from functions.orchestrator.execution.models import JobEventModel
+
+                    latest_dispatch = (
+                        await session.execute(
+                            select(JobEventModel)
+                            .where(
+                                JobEventModel.execution_id == execution_id,
+                                JobEventModel.event_type == "TASKS_DISPATCHED",
+                            )
+                            .order_by(JobEventModel.sequence.desc(), JobEventModel.id.desc())
+                            .limit(1)
                         )
+                    ).scalar_one_or_none()
+                    batch_ids: list[uuid.UUID] | None = None
+                    if latest_dispatch is not None and isinstance(latest_dispatch.safe_payload, dict):
+                        raw_ids = latest_dispatch.safe_payload.get("task_ids")
+                        if isinstance(raw_ids, list) and raw_ids:
+                            batch_ids = [uuid.UUID(str(tid)) for tid in raw_ids]
+
+                    active_stmt = select(sa.func.count(TaskModel.id)).where(
+                        TaskModel.execution_id == execution_id,
+                        TaskModel.status.in_(["PENDING", "CLAIMED", "RUNNING"]),
                     )
+                    if batch_ids is not None:
+                        active_stmt = active_stmt.where(TaskModel.id.in_(batch_ids))
+                    active_tasks_res = await session.execute(active_stmt)
                     active_count = active_tasks_res.scalar() or 0
                     if active_count > 0:
                         # Cannot resume yet, tasks still active
@@ -783,6 +803,7 @@ class GraphRunnerService:
                         safe_payload={
                             "count": len(dispatched_ids),
                             "status": "WAITING_TASKS",
+                            "task_ids": [str(tid) for tid in dispatched_ids],
                         },
                     )
 
