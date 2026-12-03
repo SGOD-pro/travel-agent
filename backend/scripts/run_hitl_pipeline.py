@@ -260,7 +260,7 @@ def _build_acceptance_fixture_adapter() -> FixtureSearchAdapter:
             excerpt_text="Mysuru Palace in Mysuru, Karnataka is an iconic royal residence open daily from 10:00 to 17:30.",
             excerpt_locator="section#timings",
             extraction_method="MANUAL_FIXTURE",
-            artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.3052, "longitude": 76.6552},
+            artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.3052, "longitude": 76.6552, "query_purpose": "attractions", "purpose": "attractions"},
             retrieved_at=now,
         ),
         RawObservation.create(
@@ -269,7 +269,7 @@ def _build_acceptance_fixture_adapter() -> FixtureSearchAdapter:
             excerpt_text="Sri Ranganathaswamy Temple is an ancient temple in Srirangapatna, Karnataka. Temple timings: 07:00 to 13:00 and 16:00 to 20:00.",
             excerpt_locator="section#timings",
             extraction_method="MANUAL_FIXTURE",
-            artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.4218, "longitude": 76.6932},
+            artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.4218, "longitude": 76.6932, "query_purpose": "attractions", "purpose": "attractions"},
             retrieved_at=now,
         ),
         RawObservation.create(
@@ -278,7 +278,7 @@ def _build_acceptance_fixture_adapter() -> FixtureSearchAdapter:
             excerpt_text="Mandya, Karnataka sugar city attractions, gardens, and heritage temples are open to visitors throughout the year.",
             excerpt_locator="section#places",
             extraction_method="MANUAL_FIXTURE",
-            artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.5242, "longitude": 76.8958},
+            artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.5242, "longitude": 76.8958, "query_purpose": "attractions", "purpose": "attractions"},
             retrieved_at=now,
         ),
         RawObservation.create(
@@ -287,7 +287,7 @@ def _build_acceptance_fixture_adapter() -> FixtureSearchAdapter:
             excerpt_text="Srirangapatna, Karnataka features traditional South Indian vegetarian messes and restaurants offering authentic local cuisine.",
             excerpt_locator="section#dining",
             extraction_method="MANUAL_FIXTURE",
-            artifact_ref={"category": "restaurant", "status": "AVAILABLE", "latitude": 12.4180, "longitude": 76.6910},
+            artifact_ref={"category": "restaurant", "status": "AVAILABLE", "latitude": 12.4180, "longitude": 76.6910, "query_purpose": "dining", "purpose": "dining"},
             retrieved_at=now,
         ),
     ]

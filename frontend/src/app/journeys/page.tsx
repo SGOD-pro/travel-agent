@@ -163,6 +163,14 @@ export default function YourJourneysPage() {
               </p>
             </div>
           </div>
+
+          {/* Page-scoped filter notice when more than 1 API page exists */}
+          {total > items.length && (searchQuery.trim() || statusFilter !== "all") && (
+            <div className="text-[11px] text-[#A9B8AD] px-1">
+              Filtering loaded page ({items.length} of {total} journeys). Use Previous/Next to
+              check other pages.
+            </div>
+          )}
           <button
             type="button"
             onClick={login}
@@ -215,6 +223,14 @@ export default function YourJourneysPage() {
             </div>
           </div>
 
+          {/* Page-scoped filter notice when more than 1 API page exists */}
+          {total > items.length && (searchQuery.trim() || statusFilter !== "all") && (
+            <div className="text-[11px] text-[#A9B8AD] px-1">
+              Filtering loaded page ({items.length} of {total} journeys). Use Previous/Next to
+              check other pages.
+            </div>
+          )}
+
           {/* Error state */}
           {loadError && (
             <div
@@ -253,8 +269,8 @@ export default function YourJourneysPage() {
             </div>
           )}
 
-          {/* Empty state */}
-          {!loading && !loadError && filteredItems.length === 0 && (
+          {/* Empty state (account has 0 trips vs. 0 matches on current page) */}
+          {!loading && !loadError && filteredItems.length === 0 && items.length === 0 && (
             <div className="glass-card p-10 rounded-3xl border border-[#233e32] text-center space-y-3">
               <Compass className="h-8 w-8 text-[#B7C9AD] mx-auto" />
               <h2 className="text-base font-bold text-[#F7F7F2]">No saved journeys yet</h2>
@@ -269,6 +285,28 @@ export default function YourJourneysPage() {
                 <Plus className="h-4 w-4" />
                 <span>Start Your First Trip</span>
               </Link>
+            </div>
+          )}
+
+          {!loading && !loadError && filteredItems.length === 0 && items.length > 0 && (
+            <div className="glass-card p-8 rounded-3xl border border-[#233e32] text-center space-y-3">
+              <h2 className="text-base font-bold text-[#F7F7F2]">
+                No matching journeys on this page
+              </h2>
+              <p className="text-xs text-[#A9B8AD] max-w-md mx-auto">
+                Showing entries {offset + 1}–{offset + items.length} of {total}. Clear filters or
+                check another page.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  setStatusFilter("all");
+                }}
+                className="btn-sage px-4 py-2 rounded-xl text-xs font-bold"
+              >
+                Clear filters
+              </button>
             </div>
           )}
 

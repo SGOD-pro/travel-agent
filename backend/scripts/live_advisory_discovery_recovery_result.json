@@ -1,0 +1,48 @@
+{
+  "verified_at": "2026-12-01T23:12:23.842027+00:00",
+  "tested_git_sha": "3e4558567bb9ffa2ec44de2db27079a9d358ab01",
+  "provider_mode": "live_serpapi",
+  "query": "Mysuru Srirangapatna Mandya road closure traffic advisory",
+  "discovery_status": "PASS",
+  "live_trigger_acceptance": "PENDING",
+  "discovery_latency_ms": 1981.12,
+  "fetched_count": 5,
+  "fetched_records": [
+    {
+      "source_url": "https://www.instagram.com/p/DYJXQcyDvx-/",
+      "publisher": "www.instagram.com",
+      "is_authoritative_domain": false,
+      "excerpt_preview": "While we wait to receive all our Guests today we want you ...: there are road closures and traffic diversions. Traffic restrictions will be in place during spec",
+      "qualification": "REJECTED_NON_AUTHORITATIVE"
+    },
+    {
+      "source_url": "https://www.facebook.com/BangaloreTrafficPolice/posts/traffic-advisory%CA%BC-mysore-bank-towards-cid-maharani-underpass-road-remains-tempor/600663032196287/",
+      "publisher": "www.facebook.com",
+      "is_authoritative_domain": false,
+      "excerpt_preview": "'Traffic Advisory\u02bc Mysore Bank towards CID Maharani ...: Maharani underpass road remains temporarily closed due to Vehicle offroad. Traffic from Mandya to Maddu",
+      "qualification": "REJECTED_NON_AUTHORITATIVE"
+    },
+    {
+      "source_url": "https://www.facebook.com/starofmysore.online/posts/traffic-inflow-towards-mysuru-this-morning-witnessed-heavy-rush-as-a-result-of-l/1597243205775537/",
+      "publisher": "www.facebook.com",
+      "is_authoritative_domain": false,
+      "excerpt_preview": "Traffic inflow towards Mysuru this morning witnessed heavy ...: Srirangapatna, Mandya, and Bengaluru. MAJOR ROADS CLOSED FROM 11 AM! Key roads may be closed to ",
+      "qualification": "REJECTED_NON_AUTHORITATIVE"
+    },
+    {
+      "source_url": "https://www.instagram.com/reel/Dcn2w61B4NF/",
+      "publisher": "www.instagram.com",
+      "is_authoritative_domain": false,
+      "excerpt_preview": "Mysore traffic alert: Drivers are not following rules of roads, see this road is 2 lane road and vehicles standing besides each other 4 lane, AM and 3:00 PM*",
+      "qualification": "REJECTED_NON_AUTHORITATIVE"
+    },
+    {
+      "source_url": "https://www.waze.com/live-map/directions?from=place.ChIJB7JsqcM-rjsR5W-5PGQ2A1E",
+      "publisher": "www.waze.com",
+      "is_authoritative_domain": false,
+      "excerpt_preview": "Driving directions, live traffic & road conditions updates: Realtime driving directions based on live traffic updates from Waze & road conditions updates \u2026 2510",
+      "qualification": "REJECTED_NON_AUTHORITATIVE"
+    }
+  ],
+  "error": null
+}

@@ -15,6 +15,6 @@ Major: None
 Minor: None
 
 ## Verification Run
-1. `pytest`: 47 passed in 127.95s across `test_fixture_search_adapter_scoping.py`, `test_durable_progress_streaming.py`, `test_hitl_pipeline.py`, `test_parallel_research_coordination.py`, `test_valhalla_fallback_durable_cap.py`, and `test_event_triggered_replanning.py`.
-2. `ruff check` and `mypy`: 0 issues across all touched files.
-3. Combined direct Python trace (`backend/scripts/run_combined_pipeline_trace.py`): passed end to end with live Valhalla (`https://valhalla1.openstreetmap.de`), verifying planning HITL, parallel research, routed itinerary, controlled closure injection, streamed progress, detour proposal, traveler approval, versioned route activation, and inescapable closure fail closed handling.
+1. `pytest`: 99 passed in 132.38s (0 failed, 0 skipped) across `test_fixture_search_adapter_scoping.py`, `test_source_backed_local_food_research.py`, `test_source_backed_hidden_places.py`, `test_api_to_runner_start_contract.py`, `test_graph_runner_consumer.py`, `test_durable_progress_streaming.py`, `test_hitl_pipeline.py`, `test_parallel_research_coordination.py`, `test_valhalla_fallback_durable_cap.py`, and `test_event_triggered_replanning.py`.
+2. `ruff check` and `mypy`: 0 issues across all 7 touched files.
+3. Combined direct Python trace (`backend/scripts/run_combined_pipeline_trace.py`): passed end to end with local Valhalla (`http://127.0.0.1:8003`, `status_version: 3.5.1`), proving planning HITL, parallel research, planner-published route (`bbd494ec-e48e-48fa-a9c6-0d9713cfc75d`, 2 legs), controlled closure injection, streamed progress, detour proposal (`e7f8343e-c57d-4f21-b394-e22de3444e0d`), duplicate traveler approval idempotency (`ROUTE_REPLANNED` count 1), and inescapable closure fail closed handling (`mock_valhalla_442_infeasible`). Live advisory triggering remains `PENDING`.

@@ -50,13 +50,18 @@ class TestSourceBackedHiddenPlaces:
         }
         res = await route_evidence_decision_node(cast(TripPlanningState, state))
         tasks = res.get("pending_tasks", [])
-        assert len(tasks) == 1
-        payload = tasks[0]["payload"]
+        assert len(tasks) >= 1
+        hidden_task = next(
+            (t for t in tasks if t["payload"].get("purpose") == "hidden_places"),
+            None,
+        )
+        assert hidden_task is not None
+        payload = hidden_task["payload"]
         assert any(q.get("purpose") == "hidden_places" for q in payload["queries"])
         assert all(q.get("destination") == "Mysuru" for q in payload["queries"])
-        assert payload["covered_destinations"] == ["Mysuru"]
-        assert payload["uncovered_destinations"] == ["Ooty"]
-        assert "Ooty" in str(payload["coverage_reason"])
+        assert "Mysuru" in payload["covered_destinations"]
+        attr_task = next(t for t in tasks if t["payload"].get("purpose") == "attractions_hours")
+        assert set(attr_task["payload"]["covered_destinations"]) == {"Mysuru", "Ooty"}
 
     def test_mixed_intent_preserves_must_visit_hours_and_reports_budget_exhaustion(self) -> None:
         """Must-visits and hours take priority; remaining slots go to food/hidden and skipped areas are reported."""

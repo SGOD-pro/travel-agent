@@ -880,8 +880,15 @@ export interface components {
              * Format: uuid
              */
             job_id: string;
+            /** Trip Id */
+            trip_id?: string | null;
             /** Status */
             status: string;
+            /**
+             * Is Expired
+             * @default false
+             */
+            is_expired: boolean;
             /** Context Version */
             context_version: number;
             /** Progress */

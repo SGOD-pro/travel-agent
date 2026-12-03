@@ -1,0 +1,60 @@
+{
+  "verified_at": "2026-12-01T23:27:24.306866+00:00",
+  "tested_git_sha": "3e4558567bb9ffa2ec44de2db27079a9d358ab01",
+  "provider_mode": "live_serpapi",
+  "query": "site:gov.in OR site:nic.in (Mysuru OR Srirangapatna OR Mandya) (\"road closure\" OR \"traffic advisory\" OR \"NH 275\" OR \"diversion\")",
+  "discovery_status": "PASS",
+  "live_trigger_acceptance": "PENDING",
+  "discovery_latency_ms": 2205.22,
+  "search_results_returned": 5,
+  "source_pages_fetched": 0,
+  "qualifying_notices": 0,
+  "fetched_records": [
+    {
+      "source_url": "https://en.wikipedia.org/wiki/National_Highway_275_(India)",
+      "publisher": "en.wikipedia.org",
+      "is_authoritative_domain": false,
+      "validity_window": null,
+      "matches_unfinished_leg": false,
+      "excerpt_preview": "National Highway 275 (India): National Highway 275 (NH-275), also commonly referred to as Bengaluru\u2013Mysuru access-controlled Expressway, part of the Bengaluru\u2013M",
+      "qualification": "REJECTED_NON_AUTHORITATIVE"
+    },
+    {
+      "source_url": "https://www.facebook.com/agentaly2/posts/nh-275-mysurukushalnagar-highway-upgrade-widening-improvement-of-the-existing-2/1613335887467188/",
+      "publisher": "www.facebook.com",
+      "is_authoritative_domain": false,
+      "validity_window": null,
+      "matches_unfinished_leg": false,
+      "excerpt_preview": "NH-275 Mysuru\u2013Kushalnagar Highway Upgrade Widening ...: \ud83d\udee3\ufe0f NH-275 Mysuru\u2013Kushalnagar Highway Upgrade Widening & improvement of the existing 2-lane highway to 4/",
+      "qualification": "REJECTED_NON_AUTHORITATIVE"
+    },
+    {
+      "source_url": "https://www.instagram.com/p/CoARJWZh01p/",
+      "publisher": "www.instagram.com",
+      "is_authoritative_domain": false,
+      "validity_window": null,
+      "matches_unfinished_leg": false,
+      "excerpt_preview": "Mysuru-Bengaluru Expressway NH-275: Last 7-km ...: Mysuru-Bengaluru Expressway NH-275: Last 7-km Srirangapatna bypass opens. The much-awaited Srirangapatna Bypa",
+      "qualification": "REJECTED_NON_AUTHORITATIVE"
+    },
+    {
+      "source_url": "https://mysurupolicedasaraportal.com/en/updates/03c4791b-8851-4b42-ad64-b4942e34f4d3",
+      "publisher": "mysurupolicedasaraportal.com",
+      "is_authoritative_domain": false,
+      "validity_window": null,
+      "matches_unfinished_leg": false,
+      "excerpt_preview": "Alert Traffic advisory \u00b7 Mysuru Dasara Police: Alert Traffic advisory. Coming from Bengaluru on NH-275, avoid the city. At Manipal Hospital Junction (Kempegowda",
+      "qualification": "REJECTED_NON_AUTHORITATIVE"
+    },
+    {
+      "source_url": "https://mysorekushalnagarahighways.com/",
+      "publisher": "mysorekushalnagarahighways.com",
+      "is_authoritative_domain": false,
+      "validity_window": null,
+      "matches_unfinished_leg": false,
+      "excerpt_preview": "Mysore Kushalnagara Highway Pvt Ltd: Development of access-controlled four-lane highway on NH-275 aimed at improving connectivity between Mysuru and Kodagu whil",
+      "qualification": "REJECTED_NON_AUTHORITATIVE"
+    }
+  ],
+  "error": null
+}

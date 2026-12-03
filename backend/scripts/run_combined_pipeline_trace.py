@@ -138,6 +138,13 @@ async def run_combined_trace() -> dict[str, Any]:
                     estimated_longitude=76.6932,
                     notes="Ancient temple in Srirangapatna, timings 07:00 to 13:00 and 16:00 to 20:00",
                 ),
+                PlaceProposal(
+                    name="Mandya",
+                    category="heritage",
+                    estimated_latitude=12.5242,
+                    estimated_longitude=76.8958,
+                    notes="Mandya, Karnataka sugar city attractions, gardens, and heritage temples",
+                ),
             ],
         )
 
@@ -162,6 +169,15 @@ async def run_combined_trace() -> dict[str, Any]:
                 excerpt_locator="section#timings",
                 extraction_method="MANUAL_FIXTURE",
                 artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.4218, "longitude": 76.6932, "query_purpose": "attractions", "purpose": "attractions"},
+                retrieved_at=now,
+            ),
+            RawObservation.create(
+                source_url="https://karnatakatourism.org/mandya-attractions",
+                publisher="Karnataka Tourism",
+                excerpt_text="Mandya, Karnataka sugar city attractions, gardens, and heritage temples are open to visitors throughout the year.",
+                excerpt_locator="section#places",
+                extraction_method="MANUAL_FIXTURE",
+                artifact_ref={"category": "attraction", "status": "AVAILABLE", "latitude": 12.5242, "longitude": 76.8958, "query_purpose": "attractions", "purpose": "attractions"},
                 retrieved_at=now,
             ),
         ]
@@ -318,6 +334,17 @@ async def run_combined_trace() -> dict[str, Any]:
     assert approval_res.status == "APPROVED"
     assert approval_res.active_route_id == replan_res.candidate_route_id
 
+    # Duplicate approval must be idempotent and never publish a second ROUTE_REPLANNED
+    async with session_factory() as session:
+        dup_approval_res = await replan_service.submit_replan_approval(
+            session,
+            question_id=replan_res.question_id,
+            caller_id=owner_id,
+            decision="APPROVE",
+        )
+        await session.commit()
+    assert dup_approval_res.is_duplicate is True
+
     streamed_events: list[dict[str, Any]] = []
     async for evt in stream_job_events(
         session_factory,
@@ -327,6 +354,7 @@ async def run_combined_trace() -> dict[str, Any]:
         timeout_seconds=5.0,
     ):
         streamed_events.append({"sequence": evt.sequence, "event_type": evt.event_type})
+    assert sum(1 for e in streamed_events if e["event_type"] == "ROUTE_REPLANNED") == 1
 
     # 3. Inescapable closure (no-detour) case on a controlled mock
     valhalla_infeasible = MockValhallaClient()

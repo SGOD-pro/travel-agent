@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import sqlalchemy as sa
@@ -51,7 +51,9 @@ class JobStatusResponse(BaseModel):
     """Job status, progress, and timeline polling response conforming to API.md."""
 
     job_id: uuid.UUID
+    trip_id: uuid.UUID | None = None
     status: str
+    is_expired: bool = False
     context_version: int
     progress: dict[str, Any] = Field(default_factory=dict)
     missing_inputs: list[str] = Field(default_factory=list)
@@ -194,9 +196,17 @@ async def get_job_status(
         for q in pending_q_rows
     ]
 
+    is_expired = (
+        execution.status in {"CREATED", "RUNNING", "WAITING_TASKS", "WAITING_USER"}
+        and execution.deadline_at is not None
+        and execution.deadline_at <= datetime.now(UTC)
+    )
+
     return JobStatusResponse(
         job_id=execution.id,
+        trip_id=execution.trip_id,
         status=execution.status,
+        is_expired=is_expired,
         context_version=execution.context_version,
         progress=progress,
         missing_inputs=missing_inputs,

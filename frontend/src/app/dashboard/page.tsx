@@ -341,7 +341,22 @@ function DashboardContent() {
             });
           },
           onSnapshot: (snapshot) => {
+            if (snapshot.trip_id && snapshot.trip_id !== tripId) {
+              controller.abort();
+              setActiveJobId(null);
+              setJobSnapshot(null);
+              setTimelineEvents([]);
+              setAppliedCursor(0);
+              setConnectionState({ kind: "idle" });
+              setBackendError("This planning job does not belong to the selected trip.");
+              return;
+            }
             setJobSnapshot(snapshot);
+            if (snapshot.is_expired) {
+              controller.abort();
+              setConnectionState({ kind: "idle" });
+              return;
+            }
             setConnectionState({ kind: "polling" });
           },
           onReconnect: (attempt, delayMs) => {
@@ -510,18 +525,46 @@ function DashboardContent() {
             const matching = saved && saved.jobId === jobIdParam ? saved : null;
             const initialCursor = matching ? matching.cursor : 0;
             const initialEvents = matching ? matching.events : [];
-            eventsRef.current = initialEvents;
-            appliedCursorRef.current = initialCursor;
-            setTimelineEvents(initialEvents);
-            setAppliedCursor(initialCursor);
+
+            const initialSnap = await jobApi().getJob(jobIdParam, initialCursor);
+            if (cancelled) return;
+
+            if (initialSnap.trip_id && initialSnap.trip_id !== tripData.id) {
+              setBackendError("This planning job does not belong to the selected trip.");
+              return;
+            }
+
+            const newEvents = (initialSnap.timeline ?? []).filter(
+              (ev) => ev.sequence > initialCursor,
+            );
+            const mergedEvents = [...initialEvents, ...newEvents];
+            const nextCursor =
+              newEvents.length > 0 ? newEvents[newEvents.length - 1].sequence : initialCursor;
+
+            eventsRef.current = mergedEvents;
+            appliedCursorRef.current = nextCursor;
+            setTimelineEvents(mergedEvents);
+            setAppliedCursor(nextCursor);
             setActiveJobId(jobIdParam);
+            setJobSnapshot(initialSnap);
             writePersistedSession(user.id, {
               tripId: tripData.id,
               jobId: jobIdParam,
-              cursor: initialCursor,
-              events: initialEvents,
+              cursor: nextCursor,
+              events: mergedEvents,
             });
-            void startWatchingJob(tripData.id, jobIdParam, initialCursor);
+
+            if (
+              !initialSnap.is_expired &&
+              !TERMINAL_STATUSES.has(initialSnap.status)
+            ) {
+              void startWatchingJob(tripData.id, jobIdParam, nextCursor);
+            } else if (
+              initialSnap.status === "SUCCEEDED" ||
+              initialSnap.status === "PARTIAL"
+            ) {
+              void fetchPublishedItinerary(tripData.id);
+            }
           }
         } catch (err) {
           if (!cancelled) {
@@ -827,6 +870,7 @@ function DashboardContent() {
           : {
               job_id: res.job_id,
               status: res.status,
+              is_expired: false,
               context_version: 1,
               result_available: false,
               retry_after_seconds: 0,
@@ -844,7 +888,10 @@ function DashboardContent() {
   };
 
   const pendingQuestions = (jobSnapshot?.pending_questions ?? []) as unknown as PendingQuestionItem[];
-  const isJobActive = jobSnapshot ? !TERMINAL_STATUSES.has(jobSnapshot.status) : Boolean(activeJobId && !itinerary);
+  const isJobExpired = Boolean(jobSnapshot?.is_expired);
+  const isJobActive = jobSnapshot
+    ? !isJobExpired && !TERMINAL_STATUSES.has(jobSnapshot.status)
+    : Boolean(activeJobId && !itinerary);
 
   const mapStops: MapStop[] = (itinerary?.schedule?.stops ?? []).map((stop) => ({
     name: stop.name,
@@ -1249,7 +1296,7 @@ function DashboardContent() {
               )}
 
               {/* Pending Questions (WAITING_USER) */}
-              {jobSnapshot?.status === "WAITING_USER" && pendingQuestions.length > 0 && (
+              {!isJobExpired && jobSnapshot?.status === "WAITING_USER" && pendingQuestions.length > 0 && (
                 <div className="space-y-3 pt-2 border-t border-[#233e32]">
                   {pendingQuestions.map((q) => {
                     const qType = q.question_type?.toUpperCase();
@@ -1382,25 +1429,48 @@ function DashboardContent() {
                 </div>
               )}
 
-              {/* Terminal failure / cancellation / superseded banner */}
+              {/* Terminal failure / cancellation / superseded / expired recovery banner */}
               {jobSnapshot &&
-                (jobSnapshot.status === "FAILED" ||
+                (isJobExpired ||
+                  jobSnapshot.status === "FAILED" ||
                   jobSnapshot.status === "CANCELLED" ||
                   jobSnapshot.status === "SUPERSEDED") && (
-                  <div className="p-4 rounded-2xl bg-[#271E15]/80 border border-[#D4A373]/40 text-xs space-y-1">
-                    <p className="font-bold text-[#F7F7F2]">
-                      Job {jobSnapshot.status.toLowerCase()}
-                    </p>
-                    <p className="text-[#A9B8AD]">
-                      {(typeof jobSnapshot.error?.message === "string"
-                        ? jobSnapshot.error.message
-                        : typeof jobSnapshot.error?.detail === "string"
-                          ? jobSnapshot.error.detail
-                          : null) ||
-                        (jobSnapshot.status === "CANCELLED"
-                          ? "Planning was cancelled before completion."
-                          : "No itinerary was published for this execution.")}
-                    </p>
+                  <div className="p-4 rounded-2xl bg-[#271E15]/80 border border-[#D4A373]/40 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <p className="font-bold text-[#F7F7F2]">
+                        {isJobExpired ? "Job expired" : `Job ${jobSnapshot.status.toLowerCase()}`}
+                      </p>
+                      <p className="text-[#A9B8AD]">
+                        {isJobExpired
+                          ? "This planning job passed its execution deadline. Start a new plan for this trip."
+                          : (typeof jobSnapshot.error?.message === "string"
+                              ? jobSnapshot.error.message
+                              : typeof jobSnapshot.error?.detail === "string"
+                                ? jobSnapshot.error.detail
+                                : null) ||
+                            (jobSnapshot.status === "SUPERSEDED"
+                              ? "This planning job was superseded by a newer trip version or execution."
+                              : jobSnapshot.status === "CANCELLED"
+                                ? "Planning was cancelled before completion."
+                                : "No itinerary was published for this execution.")}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void triggerDurablePlan()}
+                        disabled={isSubmitting}
+                        className="btn-sage px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap"
+                      >
+                        Start New Plan
+                      </button>
+                      <Link
+                        href="/journeys"
+                        className="px-3 py-2 rounded-xl bg-[#15271F] text-[#B7C9AD] border border-[#233e32] text-xs font-semibold whitespace-nowrap"
+                      >
+                        Back to Your Journeys
+                      </Link>
+                    </div>
                   </div>
                 )}
 

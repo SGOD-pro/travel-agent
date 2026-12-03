@@ -444,8 +444,13 @@ class TestSourceBackedLocalFoodResearch:
         }
         res = await route_evidence_decision_node(cast(TripPlanningState, state))
         tasks = res.get("pending_tasks", [])
-        assert len(tasks) == 1
-        payload = tasks[0]["payload"]
+        assert len(tasks) >= 1
+        dining_task = next(
+            (t for t in tasks if t["payload"].get("purpose") == "dining"),
+            None,
+        )
+        assert dining_task is not None
+        payload = dining_task["payload"]
         assert payload["categories"] == ["dining", "food"]
         assert any(q.get("purpose") == "dining" for q in payload["queries"])
 
@@ -466,10 +471,10 @@ class TestSourceBackedLocalFoodResearch:
         }
         res = await route_evidence_decision_node(cast(TripPlanningState, state))
         tasks = res.get("pending_tasks", [])
-        assert len(tasks) == 1
-        queries = tasks[0]["payload"]["queries"]
-        assert any(q.get("purpose") == "hours" for q in queries)
-        assert any(q.get("purpose") == "dining" for q in queries)
+        assert len(tasks) >= 2
+        all_queries = [q for t in tasks for q in t["payload"].get("queries", [])]
+        assert any(q.get("purpose") == "hours" for q in all_queries)
+        assert any(q.get("purpose") == "dining" for q in all_queries)
 
     def test_unrelated_mentions_and_different_venue_on_same_page_rejected(self) -> None:
         """Names appearing on the same page or served by a different venue must not be falsely paired."""

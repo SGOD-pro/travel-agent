@@ -166,4 +166,115 @@ test.describe("Your Journeys & Cross-Device Trip Resume", () => {
 
     console.log(`JOURNEYS_CROSS_DEVICE_IDS trip_id=${tripId} job_id=${jobId}`);
   });
+
+  test("rejects mismatched trip/job deep link, shows recovery for superseded job, and labels multi-page Your Journeys filtering", async ({
+    browser,
+  }) => {
+    const owner = crypto.randomUUID();
+    const token = createSignedJwt(owner, 7200);
+    const ctx = await browser.newContext();
+    await ctx.addCookies([
+      {
+        name: "swena_session",
+        value: token,
+        domain: "localhost",
+        path: "/",
+        httpOnly: true,
+        sameSite: "Lax",
+      },
+    ]);
+    const page = await ctx.newPage();
+
+    // 1. Create two real trips owned by the same user via API
+    const apiBase = "http://127.0.0.1:8010";
+    const brief = {
+      origin_name: "Bengaluru",
+      origin_lat: 12.9716,
+      origin_lng: 77.5946,
+      destinations: [{ name: "Mysuru", latitude: 12.2958, longitude: 76.6394, stay_days: 2 }],
+      start_date: "2026-12-10",
+      end_date: "2026-12-12",
+      timezone: "Asia/Kolkata",
+      adults: 2,
+    };
+    const t1Res = await page.request.post(`${apiBase}/api/v1/trips`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { brief },
+    });
+    expect(t1Res.status()).toBe(201);
+    const trip1 = (await t1Res.json()).id as string;
+
+    const t2Res = await page.request.post(`${apiBase}/api/v1/trips`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { brief },
+    });
+    expect(t2Res.status()).toBe(201);
+    const trip2 = (await t2Res.json()).id as string;
+
+    const p2Res = await page.request.post(`${apiBase}/api/v1/trips/${trip2}/plans`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Idempotency-Key": `mismatch-${crypto.randomUUID()}`,
+      },
+      data: { workflow: "TRAVEL" },
+    });
+    expect(p2Res.status()).toBe(202);
+    const job2 = (await p2Res.json()).job_id as string;
+
+    // 2. Open ?trip_id=trip1&job_id=job2 -> rejected with zero new executions
+    let postPlansCount = 0;
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().includes("/plans")) postPlansCount += 1;
+    });
+
+    await page.goto(`/dashboard?trip_id=${trip1}&job_id=${job2}`);
+    await expect(
+      page.getByText("This planning job does not belong to the selected trip."),
+    ).toBeVisible({ timeout: 15000 });
+    expect(postPlansCount).toBe(0);
+
+    // 3. Superseded job deep link shows explicit recovery action without creating an execution
+    const supersededJobId = "55555555-5555-4555-8555-555555555555";
+    await page.route(`**/api/v1/jobs/${supersededJobId}**`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job_id: supersededJobId,
+          trip_id: trip1,
+          status: "SUPERSEDED",
+          is_expired: false,
+          context_version: 1,
+          result_available: false,
+          retry_after_seconds: 0,
+          timeline: [],
+          next_cursor: "0",
+        }),
+      });
+    });
+
+    await page.goto(`/dashboard?trip_id=${trip1}&job_id=${supersededJobId}`);
+    await expect(page.getByText("Job superseded")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole("button", { name: "Start New Plan" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Back to Your Journeys" })).toBeVisible();
+    expect(postPlansCount).toBe(0);
+
+    // 4. Multi-page Your Journeys filtering (> 1 API page) labels loaded-page scope
+    for (let i = 0; i < 9; i += 1) {
+      const r = await page.request.post(`${apiBase}/api/v1/trips`, {
+        headers: { Authorization: `Bearer ${token}` },
+        data: { brief },
+      });
+      expect(r.status()).toBe(201);
+    }
+
+    await page.goto("/journeys");
+    await expect(page.getByText(/Showing 1–10 of 11/)).toBeVisible({ timeout: 15000 });
+    await page.getByLabel("Search journeys").fill("ZzzNoMatchOnPage");
+    await expect(page.getByText(/Filtering loaded page \(10 of 11 journeys\)/)).toBeVisible();
+    await expect(page.getByText("No matching journeys on this page")).toBeVisible();
+    await expect(page.getByText("No saved journeys yet")).toHaveCount(0);
+
+    await ctx.close();
+  });
 });

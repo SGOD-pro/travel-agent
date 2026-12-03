@@ -1,0 +1,12 @@
+{
+  "verified_at": "2026-12-01T23:02:24.767685+00:00",
+  "tested_git_sha": "3e4558567bb9ffa2ec44de2db27079a9d358ab01",
+  "provider_mode": "live_serpapi",
+  "query": "Mysuru Srirangapatna Mandya road closure traffic advisory",
+  "discovery_status": "BLOCKED",
+  "live_trigger_acceptance": "PENDING",
+  "discovery_latency_ms": 730.67,
+  "fetched_count": 0,
+  "error": "SerpApiRateLimitError: SerpAPI rate limit exceeded (HTTP 429)",
+  "controlled_event_timing_note": "600000.0 ms in combined_pipeline_trace_result.json is controlled-event timing"
+}
