@@ -78,7 +78,12 @@ async def reserve_route_fallback_attempt(
     Returns (reservation_id, denial_reason). Rejects when lease, deadline, or attempt budget
     is invalid or exhausted without leaving open transactions.
     """
-    exec_stmt = select(ExecutionModel).where(ExecutionModel.id == execution_id).with_for_update()
+    exec_stmt = (
+        select(ExecutionModel)
+        .where(ExecutionModel.id == execution_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     exec_res = await session.execute(exec_stmt)
     execution = exec_res.scalar_one_or_none()
     if execution is None:
@@ -91,7 +96,12 @@ async def reserve_route_fallback_attempt(
 
     now = datetime.now(UTC)
     if task_id is not None:
-        task_stmt = select(TaskModel).where(TaskModel.id == task_id).with_for_update()
+        task_stmt = (
+            select(TaskModel)
+            .where(TaskModel.id == task_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         task_res = await session.execute(task_stmt)
         task = task_res.scalar_one_or_none()
         now = datetime.now(UTC)
@@ -163,7 +173,12 @@ async def reconcile_route_fallback_attempt(
     if not getattr(session, "is_active", True):
         return False
 
-    exec_stmt = select(ExecutionModel).where(ExecutionModel.id == execution_id).with_for_update()
+    exec_stmt = (
+        select(ExecutionModel)
+        .where(ExecutionModel.id == execution_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     exec_res = await session.execute(exec_stmt)
     execution = exec_res.scalar_one_or_none()
     if execution is None or not execution.budget:
@@ -171,7 +186,12 @@ async def reconcile_route_fallback_attempt(
 
     now = datetime.now(UTC)
     if task_id is not None:
-        task_stmt = select(TaskModel).where(TaskModel.id == task_id).with_for_update()
+        task_stmt = (
+            select(TaskModel)
+            .where(TaskModel.id == task_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         task_res = await session.execute(task_stmt)
         task = task_res.scalar_one_or_none()
         now = datetime.now(UTC)
@@ -256,7 +276,12 @@ async def reserve_budget_entry(
     Returns reservation_id on success, or None if budget exhausted or lease invalid.
     """
     # 1. Lock Parent Execution FIRST
-    exec_stmt = select(ExecutionModel).where(ExecutionModel.id == execution_id).with_for_update()
+    exec_stmt = (
+        select(ExecutionModel)
+        .where(ExecutionModel.id == execution_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     exec_res = await session.execute(exec_stmt)
     execution = exec_res.scalar_one_or_none()
     if not execution:
@@ -270,7 +295,12 @@ async def reserve_budget_entry(
 
     # 2. Lock and Validate Child Task SECOND (if task_id provided)
     if task_id is not None:
-        task_stmt = select(TaskModel).where(TaskModel.id == task_id).with_for_update()
+        task_stmt = (
+            select(TaskModel)
+            .where(TaskModel.id == task_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         task_res = await session.execute(task_stmt)
         task = task_res.scalar_one_or_none()
         if not task:
@@ -375,7 +405,12 @@ async def reconcile_budget_entry(
         return False
 
     # 1. Lock Parent Execution FIRST
-    exec_stmt = select(ExecutionModel).where(ExecutionModel.id == execution_id).with_for_update()
+    exec_stmt = (
+        select(ExecutionModel)
+        .where(ExecutionModel.id == execution_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     exec_res = await session.execute(exec_stmt)
     execution = exec_res.scalar_one_or_none()
     if not execution or not execution.budget:
@@ -388,7 +423,12 @@ async def reconcile_budget_entry(
 
     # 2. Check task lease validity if task_id provided
     if task_id is not None:
-        task_stmt = select(TaskModel).where(TaskModel.id == task_id).with_for_update()
+        task_stmt = (
+            select(TaskModel)
+            .where(TaskModel.id == task_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         task_res = await session.execute(task_stmt)
         task = task_res.scalar_one_or_none()
         if not task:
@@ -563,7 +603,12 @@ async def recover_abandoned_budget_reservations(
     Returns list of recovered reservation entries.
     """
     # 1. Lock Parent Execution FIRST
-    exec_stmt = select(ExecutionModel).where(ExecutionModel.id == execution_id).with_for_update()
+    exec_stmt = (
+        select(ExecutionModel)
+        .where(ExecutionModel.id == execution_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     exec_res = await session.execute(exec_stmt)
     execution = exec_res.scalar_one_or_none()
     if not execution or not execution.budget:
@@ -601,7 +646,12 @@ async def recover_abandoned_budget_reservations(
 
             res_task_uuid = uuid.UUID(res_task_id_str)
             # Lock TaskModel SECOND (parent-first order)
-            task_stmt = select(TaskModel).where(TaskModel.id == res_task_uuid).with_for_update()
+            task_stmt = (
+                select(TaskModel)
+                .where(TaskModel.id == res_task_uuid)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
             task_res = await session.execute(task_stmt)
             task = task_res.scalar_one_or_none()
 
@@ -748,7 +798,12 @@ async def _recover_route_fallback_in_locked_execution(
         if not res_task_id_str:
             continue
         res_task_uuid = uuid.UUID(res_task_id_str)
-        task_stmt = select(TaskModel).where(TaskModel.id == res_task_uuid).with_for_update()
+        task_stmt = (
+            select(TaskModel)
+            .where(TaskModel.id == res_task_uuid)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         task = (await session.execute(task_stmt)).scalar_one_or_none()
         task_now = datetime.now(UTC)
         if not task or task.status in ("CANCELLED", "FAILED", "SUCCEEDED", "COMPLETED", "PENDING"):

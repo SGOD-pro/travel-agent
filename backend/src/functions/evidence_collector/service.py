@@ -145,7 +145,12 @@ class EvidenceCollectorService:
         initial_budget: dict[str, Any],
     ) -> None:
         """Initializes executions.budget from task parameters if not already present."""
-        stmt = select(ExecutionModel).where(ExecutionModel.id == execution_id).with_for_update()
+        stmt = (
+            select(ExecutionModel)
+            .where(ExecutionModel.id == execution_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         res = await self._session.execute(stmt)
         execution = res.scalar_one_or_none()
         if execution and execution.budget is None and initial_budget:
