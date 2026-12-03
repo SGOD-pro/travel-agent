@@ -165,6 +165,42 @@ class CompletionReconciliationService:
             return g
         return self._default_graph
 
+    @staticmethod
+    def _is_task_required(t: TaskModel) -> bool:
+        if t.worker in ("OPTIMIZER", "ROUTE_OPTIMIZER"):
+            return True
+        p = t.payload_ref or {}
+        if "is_required" in p:
+            return bool(p["is_required"])
+        return True
+
+    @staticmethod
+    def _is_optional_wait_expired(
+        *,
+        now: datetime,
+        execution: ExecutionModel,
+        active_optional: list[TaskModel],
+        completed_required: list[TaskModel],
+    ) -> bool:
+        if not active_optional:
+            return True
+        if execution.deadline_at is not None and execution.deadline_at <= now:
+            return True
+        anchor = max(t.updated_at for t in completed_required) if completed_required else now
+        for t in active_optional:
+            if t.deadline_at is not None and t.deadline_at <= now:
+                continue
+            raw_wait = (t.payload_ref or {}).get("bounded_wait_seconds")
+            grace_seconds = min(max(0.0, float(0.0 if raw_wait is None else raw_wait)), 45.0)
+            wait_until = anchor + timedelta(seconds=grace_seconds)
+            if t.deadline_at is not None:
+                wait_until = min(wait_until, t.deadline_at)
+            if execution.deadline_at is not None:
+                wait_until = min(wait_until, execution.deadline_at)
+            if now < wait_until:
+                return False
+        return True
+
     async def _get_active_batch_task_ids(
         self,
         session: AsyncSession,
@@ -534,37 +570,29 @@ class CompletionReconciliationService:
                     all_tasks_stmt = all_tasks_stmt.where(TaskModel.id.in_(batch_task_ids))
                 all_exec_tasks = list((await session.execute(all_tasks_stmt)).scalars().all())
 
-                def _is_required(t: TaskModel) -> bool:
-                    if t.worker in ("OPTIMIZER", "ROUTE_OPTIMIZER"):
-                        return True
-                    p = t.payload_ref or {}
-                    if "is_required" in p:
-                        return bool(p["is_required"])
-                    return True
-
                 active_required = [
                     t for t in all_exec_tasks
-                    if _is_required(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
+                    if self._is_task_required(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
                 ]
                 failed_required = [
                     t for t in all_exec_tasks
-                    if _is_required(t) and t.status in ("FAILED", "CANCELLED")
+                    if self._is_task_required(t) and t.status in ("FAILED", "CANCELLED")
                 ]
                 completed_required = [
                     t for t in all_exec_tasks
-                    if _is_required(t) and t.status == "COMPLETED"
+                    if self._is_task_required(t) and t.status == "COMPLETED"
                 ]
                 active_optional = [
                     t for t in all_exec_tasks
-                    if not _is_required(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
+                    if not self._is_task_required(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
                 ]
                 failed_optional = [
                     t for t in all_exec_tasks
-                    if not _is_required(t) and t.status in ("FAILED", "CANCELLED")
+                    if not self._is_task_required(t) and t.status in ("FAILED", "CANCELLED")
                 ]
                 completed_optional = [
                     t for t in all_exec_tasks
-                    if not _is_required(t) and t.status == "COMPLETED"
+                    if not self._is_task_required(t) and t.status == "COMPLETED"
                 ]
 
                 graph_resumed = False
@@ -610,23 +638,14 @@ class CompletionReconciliationService:
                 elif len(active_required) == 0 and (completed_required or (not active_optional and completed_optional)):
                     # All required tasks finished. Check optional work and bounded wait.
                     all_optional_done = len(active_optional) == 0
-                    bounded_wait_expired = False
-                    if not all_optional_done:
-                        max_wait = max(
-                            (
-                                float((t.payload_ref or {}).get("bounded_wait_seconds", 0.0))
-                                for t in active_optional
-                            ),
-                            default=0.0,
-                        )
-                        if completed_required:
-                            last_req_time = max(t.updated_at for t in completed_required)
-                            elapsed = (now - last_req_time).total_seconds()
-                            bounded_wait_expired = elapsed >= max_wait
-                        else:
-                            bounded_wait_expired = max_wait <= 0.0
+                    bounded_wait_expired = self._is_optional_wait_expired(
+                        now=now,
+                        execution=execution,
+                        active_optional=active_optional,
+                        completed_required=completed_required,
+                    )
 
-                    if all_optional_done or bounded_wait_expired:
+                    if (all_optional_done or bounded_wait_expired) and execution.status == "WAITING_TASKS":
                         missing_purposes = [
                             str((t.payload_ref or {}).get("purpose") or t.id)
                             for t in (active_optional + failed_optional)
@@ -822,7 +841,11 @@ class CompletionReconciliationService:
         now = datetime.now(UTC)
         results: list[ReconciliationResult] = []
         async with self._session_factory() as session:
-            stmt = select(ExecutionModel).where(ExecutionModel.status == "WAITING_TASKS")
+            stmt = (
+                select(ExecutionModel)
+                .where(ExecutionModel.status == "WAITING_TASKS")
+                .order_by(ExecutionModel.updated_at.asc())
+            )
             if execution_id is not None:
                 stmt = stmt.where(ExecutionModel.id == execution_id)
             if owner_id is not None:
@@ -831,61 +854,148 @@ class CompletionReconciliationService:
             executions = list((await session.execute(stmt)).scalars().all())
 
         for execution in executions:
-            async with self._session_factory() as session:
+            res = await self._resume_bounded_join_for_execution(
+                execution_id=execution.id,
+                now=now,
+                graph=graph,
+            )
+            if res is not None:
+                results.append(res)
+        return results
+
+    async def _resume_bounded_join_for_execution(
+        self,
+        *,
+        execution_id: uuid.UUID,
+        now: datetime,
+        graph: Any | None = None,
+    ) -> ReconciliationResult | None:
+        """Atomically verifies and resumes a single WAITING_TASKS execution without mutating task_outputs."""
+        active_graph = graph if graph is not None else self._default_graph
+        async with self._session_factory() as session:
+            async with session.begin():
+                exec_stmt = (
+                    select(ExecutionModel)
+                    .where(ExecutionModel.id == execution_id)
+                    .with_for_update()
+                )
+                execution = (await session.execute(exec_stmt)).scalar_one_or_none()
+                if execution is None or execution.status != "WAITING_TASKS":
+                    return None
+
                 batch_task_ids = await self._get_active_batch_task_ids(session, execution.id)
                 all_tasks_stmt = select(TaskModel).where(TaskModel.execution_id == execution.id)
                 if batch_task_ids is not None:
                     all_tasks_stmt = all_tasks_stmt.where(TaskModel.id.in_(batch_task_ids))
                 all_tasks = list((await session.execute(all_tasks_stmt)).scalars().all())
                 if not all_tasks:
-                    continue
-
-                def _is_req(t: TaskModel) -> bool:
-                    if t.worker in ("OPTIMIZER", "ROUTE_OPTIMIZER"):
-                        return True
-                    p = t.payload_ref or {}
-                    if "is_required" in p:
-                        return bool(p["is_required"])
-                    return True
+                    return None
 
                 active_req = [
-                    t for t in all_tasks if _is_req(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
+                    t for t in all_tasks if self._is_task_required(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
                 ]
                 failed_req = [
-                    t for t in all_tasks if _is_req(t) and t.status in ("FAILED", "CANCELLED")
+                    t for t in all_tasks if self._is_task_required(t) and t.status in ("FAILED", "CANCELLED")
                 ]
                 completed_req = [
-                    t for t in all_tasks if _is_req(t) and t.status == "COMPLETED"
+                    t for t in all_tasks if self._is_task_required(t) and t.status == "COMPLETED"
                 ]
                 active_opt = [
-                    t for t in all_tasks if not _is_req(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
+                    t for t in all_tasks if not self._is_task_required(t) and t.status in ("PENDING", "CLAIMED", "RUNNING")
+                ]
+                failed_opt = [
+                    t for t in all_tasks if not self._is_task_required(t) and t.status in ("FAILED", "CANCELLED")
                 ]
 
-                if active_req or failed_req:
-                    continue
-                if not completed_req:
-                    continue
+                if active_req or failed_req or not completed_req:
+                    return None
 
-                max_wait = max(
-                    (float((t.payload_ref or {}).get("bounded_wait_seconds", 0.0)) for t in active_opt),
-                    default=0.0,
-                )
-                last_time = max(t.updated_at for t in completed_req)
-                if (now - last_time).total_seconds() < max_wait:
-                    continue
+                if not self._is_optional_wait_expired(
+                    now=now,
+                    execution=execution,
+                    active_optional=active_opt,
+                    completed_required=completed_req,
+                ):
+                    return None
 
                 trigger_task = completed_req[0]
-                dummy_event = {
-                    "event_id": str(uuid.uuid4()),
-                    "task_id": str(trigger_task.id),
-                    "execution_id": str(execution.id),
-                    "attempt": trigger_task.attempt,
-                    "event_type": "TASK_COMPLETED",
-                    "output": trigger_task.payload_ref or {},
-                }
-            res = await self.reconcile_task_event(event=dummy_event, graph=graph)
-            results.append(res)
-        return results
+                missing_purposes = [
+                    str((t.payload_ref or {}).get("purpose") or t.id)
+                    for t in (active_opt + failed_opt)
+                ]
+                if missing_purposes:
+                    coverage_gap_msg = (
+                        f"Optional research omitted: {', '.join(missing_purposes)} "
+                        f"({len(active_opt)} active, {len(failed_opt)} failed)"
+                    )
+                    await record_job_event(
+                        session,
+                        execution_id=execution.id,
+                        event_type="OPTIONAL_RESEARCH_SKIPPED",
+                        safe_payload={
+                            "missing_purposes": missing_purposes,
+                            "coverage_gap": coverage_gap_msg,
+                        },
+                    )
+                    if active_graph is not None:
+                        cfg = {"configurable": {"thread_id": str(execution.id)}}
+                        skipped_items = [
+                            {"area": p, "purpose": p, "reason": "optional_research_wait_elapsed"}
+                            for p in missing_purposes
+                        ]
+                        await active_graph.aupdate_state(
+                            config=cfg,
+                            values={
+                                "missing_research_results": missing_purposes,
+                                "coverage_gap": coverage_gap_msg,
+                                "skipped_research_areas": skipped_items,
+                            },
+                        )
+
+                execution.status = "RUNNING"
+                execution.updated_at = now
+                resume_event_id = uuid.uuid4()
+                session.add(
+                    OutboxEventModel(
+                        id=resume_event_id,
+                        execution_id=execution.id,
+                        aggregate_id=execution.id,
+                        task_id=trigger_task.id,
+                        kind="EXECUTION_RESUME",
+                        event_type="EXECUTION_RESUME",
+                        payload_ref={
+                            "execution_id": str(execution.id),
+                            "action": "resume_graph",
+                            "triggered_by_task_id": str(trigger_task.id),
+                        },
+                        payload={
+                            "execution_id": str(execution.id),
+                            "action": "resume_graph",
+                            "triggered_by_task_id": str(trigger_task.id),
+                        },
+                        due_at=now,
+                        attempts=0,
+                        created_at=now,
+                    )
+                )
+                await record_job_event(
+                    session,
+                    execution_id=execution.id,
+                    event_type="GRAPH_RESUMED",
+                    safe_payload={
+                        "status": "RUNNING",
+                        "action": "resume_graph",
+                    },
+                )
+                return ReconciliationResult(
+                    event_id=resume_event_id,
+                    execution_id=execution.id,
+                    task_id=trigger_task.id,
+                    status="APPLIED",
+                    checkpoint_updated=False,
+                    graph_resumed=True,
+                    resume_event_id=resume_event_id,
+                )
 
     async def run_reconciliation_loop(
         self,
@@ -919,16 +1029,30 @@ class CompletionReconciliationService:
                     ),
                     timeout=remaining_time,
                 )
+                rem_after_receipts = runtime_limit - (time.monotonic() - start_time)
+                if rem_after_receipts <= 0:
+                    summary.terminated_by_timeout = True
+                    bounded_results: list[ReconciliationResult] = []
+                else:
+                    bounded_results = await asyncio.wait_for(
+                        self.check_and_resume_bounded_joins(
+                            execution_id=execution_id,
+                            graph=graph,
+                        ),
+                        timeout=rem_after_receipts,
+                    )
             except TimeoutError:
                 summary.terminated_by_timeout = True
                 break
 
-            if not batch_results:
+            resumed_bounded = [r for r in bounded_results if r.graph_resumed]
+            combined_results = list(batch_results) + resumed_bounded
+            if not combined_results:
                 break
 
             summary.batches_processed += 1
-            summary.total_scanned += len(batch_results)
-            for res in batch_results:
+            summary.total_scanned += len(combined_results)
+            for res in combined_results:
                 if res.status in (
                     "APPLIED",
                     "FAILED_TASK_APPLIED",

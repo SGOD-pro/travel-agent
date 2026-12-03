@@ -622,9 +622,11 @@ class QueryPlanningService:
     def has_explicit_hidden_place_intent(cls, brief: dict[str, Any] | TripBrief) -> bool:
         """Determines whether a trip brief explicitly requests hidden or offbeat place research."""
         if isinstance(brief, TripBrief):
-            raw_prefs = list(brief.traveler_preferences)
+            raw_prefs = list(brief.traveler_preferences) + list(brief.hard_constraints)
         elif isinstance(brief, dict):
-            raw_prefs = list(brief.get("traveler_preferences") or [])
+            raw_prefs = list(brief.get("traveler_preferences") or []) + list(
+                brief.get("hard_constraints") or []
+            )
         else:
             raw_prefs = []
         hidden_keywords = (

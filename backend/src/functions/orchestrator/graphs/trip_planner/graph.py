@@ -6503,6 +6503,7 @@ async def route_evidence_decision_node(
         dest_hash = hashlib.sha256(dest_name.encode("utf-8")).hexdigest()
         existing_planned = state.get("planned_search_queries")
         focus = state.get("research_focus")
+        dest_queries: Any = None
         clean_dests_for_val = (
             [d["name"] for d in destinations_info]
             if destinations_info
@@ -6641,10 +6642,74 @@ async def route_evidence_decision_node(
         )
         skipped_areas = list(getattr(dest_queries, "skipped_research_areas", []) or [])
 
+        def _is_purpose_required(purpose_key: str) -> bool:
+            if purpose_key in ("attractions", "hours", "attractions_hours"):
+                return True
+            if focus and (
+                focus == purpose_key or (focus == "food" and purpose_key in ("dining", "food"))
+            ):
+                return True
+            raw_hc = (
+                list(brief.hard_constraints)
+                if hasattr(brief, "hard_constraints")
+                else list(brief.get("hard_constraints") or [])
+                if isinstance(brief, dict)
+                else []
+            )
+            hc_text = " ".join(str(item).lower() for item in raw_hc)
+            if not hc_text:
+                return False
+            import re
+
+            purpose_keywords: dict[str, tuple[str, ...]] = {
+                "dining": (
+                    "food",
+                    "dining",
+                    "restaurant",
+                    "meal",
+                    "dietary",
+                    "cuisine",
+                    "halal",
+                    "kosher",
+                    "vegan",
+                    "vegetarian",
+                ),
+                "food": (
+                    "food",
+                    "dining",
+                    "restaurant",
+                    "meal",
+                    "dietary",
+                    "cuisine",
+                    "halal",
+                    "kosher",
+                    "vegan",
+                    "vegetarian",
+                ),
+                "hidden_places": (
+                    "hidden",
+                    "offbeat",
+                    "lesser known",
+                    "lesser-known",
+                    "unexplored",
+                    "secret",
+                    "off the beaten path",
+                ),
+                "lodging": ("hotel", "lodging", "overnight stay", "accommodation", "hostel", "resort"),
+                "advisory": ("travel advisory", "road closure", "weather alert", "corridor weather"),
+                "corridor_weather": ("travel advisory", "road closure", "weather alert", "corridor weather"),
+            }
+            for kw in purpose_keywords.get(purpose_key, ()):
+                if re.search(rf"\b{re.escape(kw)}\b", hc_text) and not re.search(
+                    rf"\b(?:no|without|avoid)\s+{re.escape(kw)}\b", hc_text
+                ):
+                    return True
+            return False
+
         for p_key, q_list in queries_by_purpose.items():
             all_flattened_queries.extend(q_list)
             b_dict = QueryPlanningService.calculate_collector_budget(q_list)
-            is_req = p_key in ("attractions", "hours", "attractions_hours")
+            is_req = _is_purpose_required(p_key)
 
             if p_key in ("dining", "food"):
                 cats = ["dining", "food"]
