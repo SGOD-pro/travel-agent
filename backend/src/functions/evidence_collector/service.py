@@ -526,7 +526,7 @@ class EvidenceCollectorService:
         """
         now = datetime.now(UTC)
 
-        # Deduplicate observations within the current batch
+        # Deduplicate and deterministically sort observations to prevent concurrent insert deadlocks
         deduped_observations: list[RawObservation] = []
         seen_keys: set[tuple[str, str]] = set()
         for obs in observations:
@@ -534,6 +534,7 @@ class EvidenceCollectorService:
             if key not in seen_keys:
                 seen_keys.add(key)
                 deduped_observations.append(obs)
+        deduped_observations.sort(key=lambda o: (o.canonical_url, o.content_hash))
 
         # Detect syndication and non independent corroboration (AC 4)
         syndication_map: dict[tuple[str, str], tuple[uuid.UUID, str]] = {}

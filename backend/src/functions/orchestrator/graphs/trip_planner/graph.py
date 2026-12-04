@@ -5235,6 +5235,34 @@ def synthesize_proposal_node(state: TripPlanningState) -> dict[str, Any]:
 
     raw_drm = state.get("destination_research")
     dest_research_meta: dict[str, Any] = raw_drm if isinstance(raw_drm, dict) else {}
+
+    focus_val = str(brief_dict.get("research_focus") or "").strip().lower()
+    raw_hc = list(brief_dict.get("hard_constraints") or [])
+    hc_text = " ".join(str(item).lower() for item in raw_hc)
+    dining_keywords = (
+        "food",
+        "dining",
+        "restaurant",
+        "meal",
+        "dietary",
+        "cuisine",
+        "halal",
+        "kosher",
+        "vegan",
+        "vegetarian",
+    )
+    is_dining_required = focus_val in ("food", "dining") or any(
+        re.search(rf"\b{re.escape(kw)}\b", hc_text) for kw in dining_keywords
+    )
+    missing_required_dining = (
+        is_dining_required and int(food_research.get("verified_dining_count") or 0) == 0
+    )
+
+    coverage_reason = state.get("coverage_reason") or dest_research_meta.get("coverage_reason")
+    if missing_required_dining:
+        dining_gap = "Required dining research produced no verified dining venue."
+        coverage_reason = f"{coverage_reason} {dining_gap}".strip() if coverage_reason else dining_gap
+
     research_coverage = {
         "covered_destinations": list(
             state.get("covered_destinations") or dest_research_meta.get("covered_destinations") or []
@@ -5244,11 +5272,15 @@ def synthesize_proposal_node(state: TripPlanningState) -> dict[str, Any]:
             or dest_research_meta.get("uncovered_destinations")
             or []
         ),
-        "coverage_reason": state.get("coverage_reason") or dest_research_meta.get("coverage_reason"),
+        "coverage_reason": coverage_reason,
         "skipped_research_areas": _collect_skipped_research_areas(state),
     }
 
-    proposal_status = "partial" if (is_routing_failed or bool(must_visit_conflicts)) else "ready_for_approval"
+    proposal_status = (
+        "partial"
+        if (is_routing_failed or bool(must_visit_conflicts) or missing_required_dining)
+        else "ready_for_approval"
+    )
 
     proposal = {
         "trip_id": state.get("trip_id"),

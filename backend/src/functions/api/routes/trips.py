@@ -92,7 +92,11 @@ class ItineraryResponse(BaseModel):
     weather_status: str = "WEATHER_UNAVAILABLE"
     validated_candidates: list[dict[str, Any]] = Field(default_factory=list)
     discovered_places: list[dict[str, Any]] = Field(default_factory=list)
+    attractions_research: list[dict[str, Any]] = Field(default_factory=list)
+    must_visit_conflicts: list[dict[str, Any]] = Field(default_factory=list)
+    research_coverage: dict[str, Any] | None = Field(default=None)
     food_research: dict[str, Any] | None = Field(default=None)
+    hidden_place_research: dict[str, Any] | None = Field(default=None)
     accommodation_research: dict[str, Any] | None = Field(default=None)
     route_id: uuid.UUID | None = None
     route_status: str | None = None
@@ -533,7 +537,11 @@ async def get_trip_itinerary(
         weather_status=proposal.get("weather_status", "WEATHER_UNAVAILABLE"),
         validated_candidates=proposal.get("validated_candidates", []),
         discovered_places=proposal.get("discovered_places", []),
+        attractions_research=proposal.get("attractions_research", []),
+        must_visit_conflicts=proposal.get("must_visit_conflicts", []),
+        research_coverage=proposal.get("research_coverage"),
         food_research=proposal.get("food_research"),
+        hidden_place_research=proposal.get("hidden_place_research"),
         accommodation_research=proposal.get("accommodation_research"),
         route_id=trip.current_route_id or proposal.get("route_id"),
         route_status=proposal.get("route_status"),

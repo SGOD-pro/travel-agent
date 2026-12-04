@@ -153,37 +153,42 @@ class TestTripPlannerEvidenceRunnerLifecycle:
         result = await runner.handle_execution_start(event=start_event, graph=graph)
 
         assert result.status == "WAITING_TASKS"
-        assert result.tasks_dispatched == 1
-        assert len(result.task_ids) == 1
-        evidence_task_id = result.task_ids[0]
+        assert result.tasks_dispatched >= 1
+        assert len(result.task_ids) == result.tasks_dispatched
 
         async with session_factory() as session:
-            task_stmt = select(TaskModel).where(TaskModel.id == evidence_task_id)
-            task = (await session.execute(task_stmt)).scalar_one()
+            task_stmt = select(TaskModel).where(TaskModel.id.in_(result.task_ids))
+            tasks = list((await session.execute(task_stmt)).scalars().all())
+            assert len(tasks) == result.tasks_dispatched
 
-            assert task.worker == "EVIDENCE"
-            assert task.action == "collect"
+            evidence_tasks = [t for t in tasks if t.worker == "EVIDENCE"]
+            assert len(evidence_tasks) >= 1
 
-            payload = task.payload_ref
-            queries = payload["queries"]
-            assert len(queries) <= 4
-            assert any("Darjeeling" in q for q in queries)
+            for task in evidence_tasks:
+                assert task.action == "collect"
+                payload = task.payload_ref
+                queries = payload["queries"]
+                assert 1 <= len(queries) <= 4
+                assert any(
+                    "Darjeeling" in (q.get("query", "") if isinstance(q, dict) else str(q))
+                    for q in queries
+                )
 
-            # Assert durable collector budget bounds
-            budget = payload["budget"]
-            assert budget["remaining_tool_calls"] == len(queries)
-            assert budget["cost_per_call_minor"] == 50
-            assert budget["remaining_cost_minor"] == len(queries) * 50
-            assert budget["currency"] == "INR"
+                # Assert durable collector budget bounds
+                budget = payload["budget"]
+                assert budget["remaining_tool_calls"] == len(queries)
+                assert budget["cost_per_call_minor"] == 50
+                assert budget["remaining_cost_minor"] == len(queries) * 50
+                assert budget["currency"] == "INR"
 
-            # Assert outbox event was created atomically
+            # Assert outbox events were created atomically for all dispatched tasks
             outbox_stmt = select(OutboxEventModel).where(
-                OutboxEventModel.task_id == evidence_task_id,
+                OutboxEventModel.task_id.in_(result.task_ids),
                 OutboxEventModel.kind == "TASK_DISPATCH",
             )
-            outbox_row = (await session.execute(outbox_stmt)).scalar_one_or_none()
-            assert outbox_row is not None
-            assert outbox_row.payload_ref["worker"] == "EVIDENCE"
+            outbox_rows = list((await session.execute(outbox_stmt)).scalars().all())
+            assert len(outbox_rows) == result.tasks_dispatched
+            assert any(r.payload_ref["worker"] == "EVIDENCE" for r in outbox_rows)
 
     async def test_evidence_collector_execution_and_budget_reconciliation(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -217,6 +222,13 @@ class TestTripPlannerEvidenceRunnerLifecycle:
         )
         start_res = await runner.handle_execution_start(event=start_event, graph=graph)
         task_id = start_res.task_ids[0]
+
+        async with session_factory() as session:
+            task_row = (
+                await session.execute(select(TaskModel).where(TaskModel.id == task_id))
+            ).scalar_one()
+            expected_calls = len(task_row.payload_ref.get("queries") or [])
+            assert expected_calls >= 1
 
         # Prepare mock search results
         now = datetime.now(UTC)
@@ -280,8 +292,8 @@ class TestTripPlannerEvidenceRunnerLifecycle:
             # Check execution budget reconciled
             exec_stmt = select(ExecutionModel).where(ExecutionModel.id == exec_id)
             exec_row = (await session.execute(exec_stmt)).scalar_one()
-            assert exec_row.budget["spent_tool_calls"] == 4
-            assert exec_row.budget["spent_cost_minor"] == 200
+            assert exec_row.budget["spent_tool_calls"] == expected_calls
+            assert exec_row.budget["spent_cost_minor"] == expected_calls * 50
             assert exec_row.budget["reserved_tool_calls"] == 0
 
     async def test_browser_escalation_capped_at_two_and_reconciliation_resume(
@@ -317,7 +329,7 @@ class TestTripPlannerEvidenceRunnerLifecycle:
         start_res = await runner.handle_execution_start(event=start_event, graph=graph)
         collect_task_id = start_res.task_ids[0]
 
-        # 1. Complete collect task with 3 browser requests to verify capping at 2
+        # 1. Complete all active-batch tasks, emitting 3 browser requests from an EVIDENCE task
         dynamic_reqs = [
             {
                 "url": f"https://dynamic-hotels.com/view/{i}",
@@ -329,51 +341,79 @@ class TestTripPlannerEvidenceRunnerLifecycle:
         ]
 
         async with session_factory() as session:
-            # Complete collect task through fencing
-            fencing = EvidenceCollectorService(session).fencing_service
-            claim_msg = TaskQueueMessage(
-                task_id=collect_task_id,
-                execution_id=exec_id,
-                attempt=0,
-            )
-            claim_res = await fencing.claim_task(
-                message=claim_msg,
-                worker="EVIDENCE",
-                action="collect",
-                expected_context_version=1,
-            )
-            result_id = await fencing.complete_task(
-                execution_id=exec_id,
-                task_id=collect_task_id,
-                lease_token=claim_res.lease_token,
-                output={
-                    "observation_ids": [],
-                    "browser_requests": dynamic_reqs,
-                    "search_completed": True,
-                },
-                expected_context_version=1,
+            dispatched_tasks = list(
+                (
+                    await session.execute(
+                        select(TaskModel).where(TaskModel.id.in_(start_res.task_ids))
+                    )
+                )
+                .scalars()
+                .all()
             )
 
-        # 2. Reconcile collect completion
         reconciler = CompletionReconciliationService(session_factory, default_graph=graph)
-        rec_res = await reconciler.reconcile_task_event(
-            event=TaskCompletionEvent(
-                event_id=uuid.uuid4(),
-                task_id=collect_task_id,
-                execution_id=exec_id,
-                attempt=claim_res.attempt,
-                result_id=result_id,
-            ),
-            graph=graph,
-        )
-        assert rec_res.checkpoint_updated is True
-        assert rec_res.graph_resumed is True
+        last_rec_res = None
+        last_completed_task_id = collect_task_id
+        emitted_browser_reqs = False
+        for d_task in dispatched_tasks:
+            async with session_factory() as session:
+                fencing = EvidenceCollectorService(session).fencing_service
+                claim_msg = TaskQueueMessage(
+                    task_id=d_task.id,
+                    execution_id=exec_id,
+                    attempt=0,
+                )
+                claim_res = await fencing.claim_task(
+                    message=claim_msg,
+                    worker=d_task.worker,
+                    action=d_task.action,
+                    expected_context_version=1,
+                )
+                if d_task.worker == "EVIDENCE" and not emitted_browser_reqs:
+                    emitted_browser_reqs = True
+                    task_output: dict[str, object] = {
+                        "observation_ids": [],
+                        "browser_requests": dynamic_reqs,
+                        "search_completed": True,
+                    }
+                elif d_task.worker == "EVIDENCE":
+                    task_output = {
+                        "observation_ids": [],
+                        "browser_requests": [],
+                        "search_completed": True,
+                    }
+                else:
+                    task_output = {"observations": [], "status": "COMPLETED"}
+
+                result_id = await fencing.complete_task(
+                    execution_id=exec_id,
+                    task_id=d_task.id,
+                    lease_token=claim_res.lease_token,
+                    output=task_output,
+                    expected_context_version=1,
+                )
+
+            last_rec_res = await reconciler.reconcile_task_event(
+                event=TaskCompletionEvent(
+                    event_id=uuid.uuid4(),
+                    task_id=d_task.id,
+                    execution_id=exec_id,
+                    attempt=claim_res.attempt,
+                    result_id=result_id,
+                ),
+                graph=graph,
+            )
+            assert last_rec_res.checkpoint_updated is True
+            last_completed_task_id = d_task.id
+
+        assert last_rec_res is not None
+        assert last_rec_res.graph_resumed is True
 
         # 3. Resume graph -> evaluates LAYA / browser eligibility and dispatches browser tasks
         resume_res = await runner.handle_execution_resume(
             event=ExecutionResumeEvent(
                 execution_id=exec_id,
-                triggered_by_task_id=collect_task_id,
+                triggered_by_task_id=last_completed_task_id,
             ),
             graph=graph,
         )
@@ -517,16 +557,29 @@ class TestTripPlannerEvidenceRunnerLifecycle:
         collect_task_id = start_res.task_ids[0]
 
         async with session_factory() as session:
-            task = (
-                await session.execute(select(TaskModel).where(TaskModel.id == collect_task_id))
-            ).scalar_one()
-            queries = task.payload_ref["queries"]
-            assert len(queries) <= 4
+            dispatched_tasks = list(
+                (
+                    await session.execute(
+                        select(TaskModel).where(TaskModel.id.in_(start_res.task_ids))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            all_queries: list[str] = []
+            for d_task in dispatched_tasks:
+                if d_task.worker == "EVIDENCE":
+                    t_queries = d_task.payload_ref.get("queries") or []
+                    assert len(t_queries) <= 4
+                    for q in t_queries:
+                        all_queries.append(
+                            str(q.get("query") or "") if isinstance(q, dict) else str(q)
+                        )
             assert any(
                 "food" in q.lower() or "dining" in q.lower() or "sweets" in q.lower()
-                for q in queries
+                for q in all_queries
             )
-            assert any("hotel" in q.lower() or "stay" in q.lower() for q in queries)
+            assert any("hotel" in q.lower() or "stay" in q.lower() for q in all_queries)
 
         # 2. Stage authentic observations in PostgreSQL
         now = datetime.now(UTC)
@@ -624,52 +677,62 @@ class TestTripPlannerEvidenceRunnerLifecycle:
             session.add_all([obs_dining, obs_dish, obs_lodging, obs_office])
             await session.commit()
 
-        # 3. Complete collect task with empty browser escalation
-        async with session_factory() as session:
-            fencing = EvidenceCollectorService(session).fencing_service
-            claim_msg = TaskQueueMessage(
-                task_id=collect_task_id,
-                execution_id=exec_id,
-                attempt=0,
-            )
-            claim_res = await fencing.claim_task(
-                message=claim_msg,
-                worker="EVIDENCE",
-                action="collect",
-                expected_context_version=1,
-            )
-            result_id = await fencing.complete_task(
-                execution_id=exec_id,
-                task_id=collect_task_id,
-                lease_token=claim_res.lease_token,
-                output={
-                    "observation_ids": [],
-                    "browser_requests": [],
-                    "search_completed": True,
-                },
-                expected_context_version=1,
-            )
-
-        # 4. Reconcile completion event
+        # 3. Complete all active-batch tasks with empty browser escalation and reconcile
         reconciler = CompletionReconciliationService(session_factory, default_graph=graph)
-        rec_res = await reconciler.reconcile_task_event(
-            event=TaskCompletionEvent(
-                event_id=uuid.uuid4(),
-                task_id=collect_task_id,
-                execution_id=exec_id,
-                attempt=claim_res.attempt,
-                result_id=result_id,
-            ),
-            graph=graph,
-        )
-        assert rec_res.checkpoint_updated is True
-        assert rec_res.graph_resumed is True
+        last_rec_res = None
+        last_completed_task_id = collect_task_id
+        for d_task in dispatched_tasks:
+            async with session_factory() as session:
+                fencing = EvidenceCollectorService(session).fencing_service
+                claim_msg = TaskQueueMessage(
+                    task_id=d_task.id,
+                    execution_id=exec_id,
+                    attempt=0,
+                )
+                claim_res = await fencing.claim_task(
+                    message=claim_msg,
+                    worker=d_task.worker,
+                    action=d_task.action,
+                    expected_context_version=1,
+                )
+                task_output = (
+                    {
+                        "observation_ids": [],
+                        "browser_requests": [],
+                        "search_completed": True,
+                    }
+                    if d_task.worker == "EVIDENCE"
+                    else {"observations": [], "status": "COMPLETED"}
+                )
+                result_id = await fencing.complete_task(
+                    execution_id=exec_id,
+                    task_id=d_task.id,
+                    lease_token=claim_res.lease_token,
+                    output=task_output,
+                    expected_context_version=1,
+                )
+
+            last_rec_res = await reconciler.reconcile_task_event(
+                event=TaskCompletionEvent(
+                    event_id=uuid.uuid4(),
+                    task_id=d_task.id,
+                    execution_id=exec_id,
+                    attempt=claim_res.attempt,
+                    result_id=result_id,
+                ),
+                graph=graph,
+            )
+            assert last_rec_res.checkpoint_updated is True
+            last_completed_task_id = d_task.id
+
+        assert last_rec_res is not None
+        assert last_rec_res.graph_resumed is True
 
         # 5. Resume runner -> evaluates evidence, derives candidates and claims, dispatches route optimizer
         resume_res = await runner.handle_execution_resume(
             event=ExecutionResumeEvent(
                 execution_id=exec_id,
-                triggered_by_task_id=collect_task_id,
+                triggered_by_task_id=last_completed_task_id,
             ),
             graph=graph,
         )

@@ -1,6 +1,6 @@
 # SWENA HTTP API and frontend integration
 
-Backend reference revision `3e4558567bb9ffa2ec44de2db27079a9d358ab01` (with trip draft ownership hardening). The mounted FastAPI routes and their Pydantic models define the wire contract. [Generated TypeScript](./schema.ts) covers every operation in the application OpenAPI schema. [Job transport](./job-timeline.ts) implements the polling adapter used by the flow below.
+Backend reference revision `48d8b129c86e3c2fe7910c8f786f9ff126005e0a`. The mounted FastAPI routes and their Pydantic models define the wire contract. [Generated TypeScript](./schema.ts) contains the HTTP types. [Job transport](./job-timeline.ts) implements the polling adapter used by the flow below.
 
 ## Mounted backend endpoints
 
@@ -15,7 +15,7 @@ Use the full paths in this table. Request and response names correspond to OpenA
 | `POST /api/v1/trips/{trip_id}/brief` | `UpdateBriefRequest` (requires Bearer auth; owner-scoped) | `200 TripResponse` | Enforces trip ownership (`403` cross-owner, `404` missing), `expected_base_version` (`409` stale), and `command_id` idempotent replay. |
 | `POST /api/v1/trips/{trip_id}/plan` | Trip ID | `200 PlanJobResponse` | Legacy inline graph path. Use `/plans` for durable planning. |
 | `POST /api/v1/trips/{trip_id}/plans` | `StartPlanRequest`, required `Idempotency-Key` | `202 AcceptedPlanResponse` | Send `{"workflow":"TRAVEL"}`. The persisted brief supplies the execution scope and budget. `planning_options` is reserved. |
-| `GET /api/v1/trips/{trip_id}/itinerary` | Trip ID | `200 ItineraryResponse` | Published schedule, budget, route/map and supported research fields. `409` while planning with no published proposal, `404` when a proposal does not exist. |
+| `GET /api/v1/trips/{trip_id}/itinerary` | Trip ID | `200 ItineraryResponse` | Published schedule, budget, route/map, attractions and hidden-place research, must-visit conflicts, and research coverage. `409` while planning with no published proposal, `404` when a proposal does not exist. |
 | `GET /api/v1/trips/{trip_id}/weather` | Trip ID | `200 TripWeatherResponse` | Show weather status and source attribution. `404` without published itinerary data. |
 | `GET /api/v1/jobs/{job_id}` | Optional `cursor` and `limit` | `200 JobStatusResponse` | Job status, pending questions, and an event page in `timeline`. |
 | `GET /api/v1/jobs/{job_id}/events` | Optional `cursor` and `limit` | `200 JobEventsPageResponse` | Event-only replay or pagination. |
@@ -52,7 +52,7 @@ The shipped “activity stream” is successive **JSON snapshots and committed e
 3. Apply events once by `(job_id, sequence)`. Persist the last **applied** sequence, scoped to the signed-in account and job. The supplied `watchJob` callback should apply and checkpoint the event before resolving. On reconnection, give it that cursor. If restoring only a cursor with no display history, replay from zero or restore the last display state too.
 4. Drain full pages immediately. A non-null `next_cursor` does not imply more pages already exist. When caught up, honor `retry_after_seconds` (currently five seconds for active jobs). Closing the tab or aborting a read stops the local watcher. Backend cancellation uses the cancel endpoint.
 5. On `WAITING_USER`, render `pending_questions` from the job snapshot. Use the actual `prompt` and `validation_rules`, then submit `question_id`, the question's `context_version` as `expected_context_version`, and the answer. Supported answer shapes are `{start_date,end_date}` in ISO dates, `{selected}` for a backend choice, and `{text}`. On a conflict, reload the job and ask again if needed.
-6. Treat `PROPOSAL_PUBLISHED` as a result milestone. Drain events through the final job status. `watchJob` resolves only after it drains the terminal snapshot's pages. For a trip, load or refresh `/trips/{trip_id}/itinerary` under `/api/v1`. For standalone routing, resolve the route from `result_ref.route_id` or `/optimization/routes/by-job/{job_id}` under `/api/v1`. There is no generic `/jobs/{job_id}/result` route. A succeeded execution can carry a partial or infeasible domain outcome.
+6. Treat `PROPOSAL_PUBLISHED` as a result milestone. Drain events through the final job status. `watchJob` resolves only after it drains the terminal snapshot's pages. For a trip, load or refresh `/trips/{trip_id}/itinerary` under `/api/v1`. For standalone routing, resolve the route from `result_ref.route_id` or `/optimization/routes/by-job/{job_id}` under `/api/v1`. There is no generic `/jobs/{job_id}/result` route. A succeeded execution can carry a partial or infeasible domain outcome. If required dining research produces no verified venue, the itinerary is partial and its research coverage carries the reason. Venue verification alone does not verify a dietary claim.
 
 Example timeline event (illustrative IDs and values):
 
@@ -73,7 +73,9 @@ Example timeline event (illustrative IDs and values):
 
 | Event groups | Progress and data handling |
 |---|---|
-| `JOB_ACCEPTED`, `EXECUTION_STARTED`, `TASKS_DISPATCHED`, `TASK_COMPLETED`, `GRAPH_RESUMED` | Localize a short activity label. Worker completion is a milestone and may not indicate verification. |
+| `JOB_ACCEPTED`, `EXECUTION_STARTED`, `GRAPH_RESUMED` | Render execution-level activity. |
+| `TASKS_DISPATCHED` | Use the committed batch `count`, `status`, and `task_ids` when present. The batch does not identify each task's provider or research purpose. |
+| `TASK_COMPLETED` | Use `task_id`, `worker`, `action`, and `attempt` from `safe_payload` when present. This identifies the worker class and action. It does not establish a provider call, a verified claim, or publication. |
 | `CANDIDATES_VERIFIED`, `OPTIONAL_RESEARCH_SKIPPED` | Render only supported counts, verified samples, or scope gaps from the safe payload. Unvalidated research stays out of the verified result panel. |
 | `QUESTION_ASKED`, `QUESTION_ANSWERED`, `EXECUTION_RESUMING` | Refresh the snapshot to get current question state. Avoid reconstructing an answer from log text. |
 | `PROPOSAL_PUBLISHED`, `PROPOSAL_SUPERSEDED` | Refresh the authoritative proposal where applicable. Partial proposals can have a null route ID or null map. |

@@ -804,8 +804,24 @@ export interface components {
             discovered_places?: {
                 [key: string]: unknown;
             }[];
+            /** Attractions Research */
+            attractions_research?: {
+                [key: string]: unknown;
+            }[];
+            /** Must Visit Conflicts */
+            must_visit_conflicts?: {
+                [key: string]: unknown;
+            }[];
+            /** Research Coverage */
+            research_coverage?: {
+                [key: string]: unknown;
+            } | null;
             /** Food Research */
             food_research?: {
+                [key: string]: unknown;
+            } | null;
+            /** Hidden Place Research */
+            hidden_place_research?: {
                 [key: string]: unknown;
             } | null;
             /** Accommodation Research */

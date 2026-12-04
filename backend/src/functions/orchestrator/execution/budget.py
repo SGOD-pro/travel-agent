@@ -294,6 +294,7 @@ async def reserve_budget_entry(
     if execution.deadline_at and execution.deadline_at <= now:
         return None
 
+    task: TaskModel | None = None
     # 2. Lock and Validate Child Task SECOND (if task_id provided)
     if task_id is not None:
         task_stmt = (
@@ -353,6 +354,50 @@ async def reserve_budget_entry(
     if available_calls < 1 or available_cost < cost_minor:
         await session.rollback()
         return None
+
+    # Protect capacity for incomplete required EVIDENCE tasks when an optional task reserves
+    if task_id is not None and task is not None and not bool((task.payload_ref or {}).get("is_required")):
+        sibling_stmt = select(TaskModel).where(
+            TaskModel.execution_id == execution_id,
+            TaskModel.id != task_id,
+            TaskModel.worker == "EVIDENCE",
+            TaskModel.status.in_(("PENDING", "QUEUED", "CLAIMED", "RUNNING")),
+        )
+        siblings = list((await session.execute(sibling_stmt)).scalars().all())
+        existing_reservations = dict(budget.get("reservations") or {})
+        protected_calls = 0
+        for sibling in siblings:
+            sib_payload = sibling.payload_ref or {}
+            if not bool(sib_payload.get("is_required")):
+                continue
+            sib_budget = sib_payload.get("budget") or {}
+            q_len = len(sib_payload.get("queries") or [])
+            b_calls = int(sib_budget.get("remaining_tool_calls") or 0)
+            if q_len > 0 and b_calls > 0:
+                needed_calls = min(q_len, b_calls)
+            else:
+                needed_calls = max(1, q_len or b_calls or 1)
+            sib_used = sum(
+                1
+                for r in existing_reservations.values()
+                if r.get("task_id") == str(sibling.id)
+                and r.get("status")
+                in (BudgetReservationStatus.ACTIVE, BudgetReservationStatus.RECONCILED)
+            )
+            protected_calls += max(0, needed_calls - sib_used)
+
+        if (available_calls - 1) < protected_calls or (
+            available_cost - cost_minor
+        ) < (protected_calls * cost_minor):
+            logger.info(
+                "Protecting %d tool call(s) for incomplete required EVIDENCE tasks in execution %s; "
+                "rejecting optional reservation for task %s",
+                protected_calls,
+                execution_id,
+                task_id,
+            )
+            await session.rollback()
+            return None
 
     res_id = reservation_id or str(uuid.uuid4())
     reservations = dict(budget.get("reservations") or {})
