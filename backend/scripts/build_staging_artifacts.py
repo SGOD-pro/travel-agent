@@ -135,7 +135,6 @@ EXCLUDED_PACKAGES: dict[str, set[str]] = {
         "geoalchemy2",
     },
     "browser": {
-        "playwright",
         "patchright",
         "scrapling",
         "curl-cffi",
@@ -144,6 +143,8 @@ EXCLUDED_PACKAGES: dict[str, set[str]] = {
         "ipython",
         "jedi",
         "parso",
+        "pygments",
+        "zstandard",
         "lxml",
         "cssselect",
         "protego",
@@ -201,19 +202,15 @@ EXCLUDED_PACKAGES: dict[str, set[str]] = {
         "psycopg-binary",
         "psycopg-pool",
         "langgraph-checkpoint-postgres",
+        "pandas",
+        "pygments",
+        "zstandard",
         "fastapi",
         "mangum",
         "uvicorn",
         "uvloop",
         "watchfiles",
         "httptools",
-        "langgraph",
-        "langchain-core",
-        "langchain-protocol",
-        "langgraph-checkpoint",
-        "langgraph-prebuilt",
-        "langgraph-sdk",
-        "langsmith",
         "reportlab",
         "pillow",
     },
@@ -283,13 +280,15 @@ assert res.status.value == "SUCCESS"
     elif name == "route_optimizer":
         extra = """
 import asyncio
-from functions.route_optimizer.fixtures import MockValhallaClient
+from functions.route_optimizer.fixtures import MockValhallaClient, create_fixed_5x5_request
+from functions.route_optimizer.solver import OrToolsRoutingSolver
+req = create_fixed_5x5_request()
 client = MockValhallaClient()
-mat = asyncio.run(client.get_matrix(
-    locations=[{"lat": 22.5726, "lon": 88.3639}, {"lat": 22.5448, "lon": 88.3426}],
-    costing="auto",
-))
-assert len(mat.durations_seconds) == 2
+locs = [s.location for s in req.stops]
+mat = asyncio.run(client.sources_to_targets(locs, locs))
+solver = OrToolsRoutingSolver()
+sol = solver.solve(req, mat.durations_s, mat.distances_m)
+assert sol.status.value in ("OPTIMAL", "FEASIBLE")
 """
     script = (
         "import importlib\n"
