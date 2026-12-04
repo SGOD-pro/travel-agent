@@ -120,9 +120,7 @@ class TripPlanningService:
             try:
                 draft_brief = TripBriefDraft.model_validate(trip_version.brief_json)
                 brief_snapshot = draft_brief.model_dump(mode="json")
-                execution_budget = ensure_execution_budget_structure(
-                    {"remaining_tool_calls": 12, "remaining_cost_minor": 1200}
-                )
+                execution_budget = ensure_execution_budget_structure({})
             except Exception as draft_exc:
                 raise ValueError(
                     f"Trip {trip_id} version {trip_version.version} has an invalid brief snapshot: {exc}; {draft_exc}"

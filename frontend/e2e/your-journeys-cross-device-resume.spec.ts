@@ -77,10 +77,17 @@ test.describe("Your Journeys & Cross-Device Trip Resume", () => {
       },
     ]);
     const page1 = await ctx1.newPage();
+    const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+    await page1.request.post(`${apiBase}/api/v1/test/register-acceptance-scope`, {
+      data: { owner_id: ownerA },
+    });
     page1.on("response", async (res) => {
       const url = res.url();
       if (res.request().method() === "POST" && url.endsWith("/api/v1/trips") && res.status() === 201) {
         tripId = (await res.json()).id;
+        await page1.request.post(`${apiBase}/api/v1/test/register-acceptance-scope`, {
+          data: { owner_id: ownerA, trip_id: tripId },
+        });
       } else if (
         res.request().method() === "POST" &&
         url.includes("/api/v1/trips/") &&

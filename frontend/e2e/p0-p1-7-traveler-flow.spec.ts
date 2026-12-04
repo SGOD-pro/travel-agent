@@ -178,9 +178,12 @@ test("full TRAVEL browser journey: cookie auth, HITL WAITING_USER, P1.7 halal/no
   expect(postTripsCount).toBe(0);
   expect(postPlansCount).toBe(0);
 
-  // Wait for terminal job status (never CREATED) and published itinerary
+  // Wait for published itinerary to be visible in the browser
+  await expect(page2.getByText(/Published Stop Schedule/i)).toBeVisible({ timeout: 60000 });
+
+  // Wait for terminal job status (never CREATED)
   let finalJobStatus = "";
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 30; i++) {
     const jRes = await page2.request.get(`${apiBase}/api/v1/jobs/${jobId}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -191,28 +194,35 @@ test("full TRAVEL browser journey: cookie auth, HITL WAITING_USER, P1.7 halal/no
         break;
       }
     }
-    await page2.waitForTimeout(1000);
+    await page2.waitForTimeout(500);
   }
   console.log(`E2E_FINAL_JOB_STATUS=${finalJobStatus}`);
   expect(["SUCCEEDED", "PARTIAL"]).toContain(finalJobStatus);
 
-  // Verify no duplicate timeline event IDs
+  // Verify nonempty timeline with expected lifecycle events and no duplicate IDs
   const eventsRes = await page2.request.get(`${apiBase}/api/v1/jobs/${jobId}/events`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   expect(eventsRes.ok()).toBeTruthy();
   const eventsBody = await eventsRes.json();
-  const eventIds = (eventsBody.events ?? []).map((e: { id?: string; event_id?: string }) => e.id ?? e.event_id);
+  const eventsList = eventsBody.events ?? [];
+  expect(eventsList.length).toBeGreaterThan(0);
+  const eventIds = eventsList.map((e: { id?: string; event_id?: string }) => e.id ?? e.event_id);
   expect(new Set(eventIds).size).toBe(eventIds.length);
+  const eventTypes = eventsList.map((e: { event_type?: string }) => e.event_type);
+  expect(eventTypes).toContain("TASKS_DISPATCHED");
+  expect(eventTypes).toContain("PROPOSAL_PUBLISHED");
+  expect(eventTypes).toContain("EXECUTION_SUCCEEDED");
 
-  // Verify published itinerary & P1.7 constraints (lodging excluded, no fabricated halal claims)
+  // Verify published itinerary & P1.7 constraints (food_research present, lodging excluded, no fabricated halal claims)
   const itinRes = await page2.request.get(`${apiBase}/api/v1/trips/${tripId}/itinerary`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   expect(itinRes.ok()).toBeTruthy();
   const itin = await itinRes.json();
   expect(itin.trip_id).toBe(tripId);
-  expect(itin.accommodation_research?.lodging_candidates ?? []).toHaveLength(0);
+  expect(itin.food_research).toBeTruthy();
+  expect(itin.accommodation_research === null || (itin.accommodation_research?.lodging_candidates ?? []).length === 0).toBe(true);
   const itinText = JSON.stringify(itin).toLowerCase();
   expect(itinText).not.toContain("certified halal");
 
