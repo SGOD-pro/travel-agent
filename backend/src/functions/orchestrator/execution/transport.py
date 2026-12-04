@@ -109,6 +109,7 @@ class SqsTransportAdapter(TransportAdapter):
         sqs_client: Any,
         is_fifo: bool = False,
         worker_queues: dict[str, str] | None = None,
+        kind_queues: dict[str, str] | None = None,
     ) -> None:
         if sqs_client is None:
             raise ValueError(
@@ -119,6 +120,7 @@ class SqsTransportAdapter(TransportAdapter):
         self.sqs_client = sqs_client
         self.is_fifo = is_fifo
         self.worker_queues = worker_queues or {}
+        self.kind_queues = kind_queues or {}
 
     async def publish(self, message: OutboxMessage) -> None:
         target_queue_url = self.queue_url
@@ -142,6 +144,35 @@ class SqsTransportAdapter(TransportAdapter):
                 )
                 if optimizer_env:
                     target_queue_url = optimizer_env
+        elif message.kind in ("EXECUTION_START", "EXECUTION_RESUME"):
+            exec_q = self.kind_queues.get(message.kind) or os.environ.get(
+                "EXECUTION_EVENTS_QUEUE_URL"
+            )
+            if exec_q:
+                target_queue_url = exec_q
+        elif message.kind in ("TASK_COMPLETED", "TASK_FAILED", "TASK_CANCELLED"):
+            comp_q = self.kind_queues.get(message.kind) or os.environ.get(
+                "COMPLETION_EVENTS_QUEUE_URL"
+            )
+            if comp_q:
+                target_queue_url = comp_q
+        elif message.kind in (
+            "EXECUTION_SUCCEEDED",
+            "EXECUTION_PARTIAL",
+            "EXECUTION_FAILED",
+            "EXECUTION_CANCELLED",
+            "EXECUTION_SUPERSEDED",
+        ):
+            notif_q = self.kind_queues.get(message.kind) or os.environ.get(
+                "EXECUTION_NOTIFICATIONS_QUEUE_URL"
+            )
+            if not notif_q:
+                logger.debug(
+                    "Skipping SQS publish for terminal event %s (no EXECUTION_NOTIFICATIONS_QUEUE_URL)",
+                    message.kind,
+                )
+                return
+            target_queue_url = notif_q
 
         params: dict[str, Any] = {
             "QueueUrl": target_queue_url,
@@ -208,6 +239,29 @@ def build_sqs_transport() -> TransportAdapter:
         worker_queues["OPTIMIZER"] = optimizer_queue
         worker_queues["ROUTE_OPTIMIZER"] = optimizer_queue
 
+    kind_queues: dict[str, str] = {}
+    exec_events_queue = os.environ.get("EXECUTION_EVENTS_QUEUE_URL")
+    if exec_events_queue:
+        kind_queues["EXECUTION_START"] = exec_events_queue
+        kind_queues["EXECUTION_RESUME"] = exec_events_queue
+
+    comp_events_queue = os.environ.get("COMPLETION_EVENTS_QUEUE_URL")
+    if comp_events_queue:
+        kind_queues["TASK_COMPLETED"] = comp_events_queue
+        kind_queues["TASK_FAILED"] = comp_events_queue
+        kind_queues["TASK_CANCELLED"] = comp_events_queue
+
+    notif_queue = os.environ.get("EXECUTION_NOTIFICATIONS_QUEUE_URL")
+    if notif_queue:
+        for tk in (
+            "EXECUTION_SUCCEEDED",
+            "EXECUTION_PARTIAL",
+            "EXECUTION_FAILED",
+            "EXECUTION_CANCELLED",
+            "EXECUTION_SUPERSEDED",
+        ):
+            kind_queues[tk] = notif_queue
+
     try:
         import boto3
 
@@ -217,6 +271,7 @@ def build_sqs_transport() -> TransportAdapter:
             sqs_client=sqs_client,
             is_fifo=queue_url.endswith(".fifo"),
             worker_queues=worker_queues,
+            kind_queues=kind_queues,
         )
     except ImportError:
         logger.warning(

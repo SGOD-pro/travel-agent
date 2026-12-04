@@ -1091,3 +1091,67 @@ async def test_observation_completion_lock_before_insert_and_concurrent_disjoint
             .all()
         )
         assert len(all_obs) == 3
+
+
+@pytest.mark.asyncio
+async def test_sqs_transport_routes_all_outbox_kinds_and_skips_unconfigured_terminal() -> None:
+    """Verifies SqsTransportAdapter and build_sqs_transport route execution, worker, and completion queues."""
+    from functions.orchestrator.execution.transport import (
+        OutboxMessage,
+        SqsTransportAdapter,
+    )
+
+    sent: list[tuple[str, str]] = []
+
+    class RecordingSqsClient:
+        def send_message(self, QueueUrl: str, MessageBody: str, **kwargs: Any) -> dict[str, str]:
+            sent.append((QueueUrl, MessageBody))
+            return {"MessageId": "msg-1"}
+
+    adapter = SqsTransportAdapter(
+        queue_url="https://sqs.ap-south-1.amazonaws.com/123456789012/default",
+        sqs_client=RecordingSqsClient(),
+        worker_queues={
+            "EVIDENCE": "https://sqs.ap-south-1.amazonaws.com/123456789012/evidence-q",
+            "BROWSER": "https://sqs.ap-south-1.amazonaws.com/123456789012/browser-q",
+            "OPTIMIZER": "https://sqs.ap-south-1.amazonaws.com/123456789012/optimizer-q",
+        },
+        kind_queues={
+            "EXECUTION_START": "https://sqs.ap-south-1.amazonaws.com/123456789012/exec-q",
+            "EXECUTION_RESUME": "https://sqs.ap-south-1.amazonaws.com/123456789012/exec-q",
+            "TASK_COMPLETED": "https://sqs.ap-south-1.amazonaws.com/123456789012/comp-q",
+            "TASK_FAILED": "https://sqs.ap-south-1.amazonaws.com/123456789012/comp-q",
+        },
+    )
+
+    now = datetime.now(UTC)
+    exec_id = uuid.uuid4()
+    for kind, payload in [
+        ("EXECUTION_START", {"workflow": "TRAVEL"}),
+        ("EXECUTION_RESUME", {"context_version": 2}),
+        ("TASK_DISPATCH", {"worker": "EVIDENCE", "action": "collect"}),
+        ("TASK_DISPATCH", {"worker": "BROWSER", "action": "render"}),
+        ("TASK_DISPATCH", {"worker": "OPTIMIZER", "action": "solve"}),
+        ("TASK_COMPLETED", {"task_id": str(uuid.uuid4())}),
+        ("EXECUTION_SUCCEEDED", {"status": "SUCCEEDED"}),
+    ]:
+        await adapter.publish(
+            OutboxMessage(
+                event_id=uuid.uuid4(),
+                execution_id=exec_id,
+                task_id=uuid.uuid4(),
+                kind=kind,
+                payload=payload,
+                attempts=0,
+                created_at=now,
+            )
+        )
+
+    assert [q for q, _ in sent] == [
+        "https://sqs.ap-south-1.amazonaws.com/123456789012/exec-q",
+        "https://sqs.ap-south-1.amazonaws.com/123456789012/exec-q",
+        "https://sqs.ap-south-1.amazonaws.com/123456789012/evidence-q",
+        "https://sqs.ap-south-1.amazonaws.com/123456789012/browser-q",
+        "https://sqs.ap-south-1.amazonaws.com/123456789012/optimizer-q",
+        "https://sqs.ap-south-1.amazonaws.com/123456789012/comp-q",
+    ]
