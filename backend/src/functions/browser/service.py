@@ -269,49 +269,58 @@ class BrowserWorkerService:
             "created_at": now,
         }
 
-        # Insert observation with ON CONFLICT DO NOTHING (AC-6 write-once immutability)
-        insert_stmt = pg_insert(SourceObservationModel).values(obs_row)
-        insert_stmt = insert_stmt.on_conflict_do_nothing(
-            index_elements=["execution_id", "canonical_url", "content_hash"]
-        )
-        await self._session.execute(insert_stmt)
+        try:
+            # Acquire parent execution row lock FIRST (executions -> source_observations -> tasks)
+            await self._fencing_service.lock_execution(claim_result.execution_id)
 
-        # Query back persisted row ID
-        lookup_stmt = select(SourceObservationModel.id).where(
-            SourceObservationModel.execution_id == claim_result.execution_id,
-            SourceObservationModel.canonical_url == payload.canonical_url,
-            SourceObservationModel.content_hash == render_result.content_hash,
-        )
-        persisted_obs_id = (await self._session.execute(lookup_stmt)).scalar_one_or_none() or obs_id
+            # Insert observation with ON CONFLICT DO NOTHING (AC-6 write-once immutability)
+            insert_stmt = pg_insert(SourceObservationModel).values(obs_row)
+            insert_stmt = insert_stmt.on_conflict_do_nothing(
+                index_elements=["execution_id", "canonical_url", "content_hash"]
+            )
+            await self._session.execute(insert_stmt)
 
-        rendered_html_bytes = (
-            len(render_result.rendered_html_snippet.encode("utf-8"))
-            if render_result.rendered_html_snippet
-            else None
-        )
+            # Query back persisted row ID
+            lookup_stmt = select(SourceObservationModel.id).where(
+                SourceObservationModel.execution_id == claim_result.execution_id,
+                SourceObservationModel.canonical_url == payload.canonical_url,
+                SourceObservationModel.content_hash == render_result.content_hash,
+            )
+            persisted_obs_id = (
+                await self._session.execute(lookup_stmt)
+            ).scalar_one_or_none() or obs_id
 
-        worker_output = BrowserWorkerOutput(
-            status=BrowserRenderStatus.SUCCESS,
-            canonical_url=payload.canonical_url,
-            effective_url=render_result.effective_url or payload.url,
-            observation_id=persisted_obs_id,
-            content_hash=render_result.content_hash,
-            rendered_html_bytes=rendered_html_bytes,
-            render_duration_ms=render_result.render_duration_ms,
-            unavailable_sources=[],
-            parsed_observations=parsed_observations,
-            usage=render_result.usage,
-        )
+            rendered_html_bytes = (
+                len(render_result.rendered_html_snippet.encode("utf-8"))
+                if render_result.rendered_html_snippet
+                else None
+            )
 
-        # Complete task under lease fencing atomically
-        result_id = await self._fencing_service.complete_task(
-            execution_id=claim_result.execution_id,
-            task_id=claim_result.task_id,
-            lease_token=claim_result.lease_token,
-            output=worker_output.model_dump(mode="json"),
-            expected_context_version=claim_result.context_version,
-            usage=render_result.usage.model_dump(mode="json"),
-        )
+            worker_output = BrowserWorkerOutput(
+                status=BrowserRenderStatus.SUCCESS,
+                canonical_url=payload.canonical_url,
+                effective_url=render_result.effective_url or payload.url,
+                observation_id=persisted_obs_id,
+                content_hash=render_result.content_hash,
+                rendered_html_bytes=rendered_html_bytes,
+                render_duration_ms=render_result.render_duration_ms,
+                unavailable_sources=[],
+                parsed_observations=parsed_observations,
+                usage=render_result.usage,
+            )
+
+            # Complete task under lease fencing atomically in the same transaction
+            result_id = await self._fencing_service.complete_task(
+                execution_id=claim_result.execution_id,
+                task_id=claim_result.task_id,
+                lease_token=claim_result.lease_token,
+                output=worker_output.model_dump(mode="json"),
+                expected_context_version=claim_result.context_version,
+                usage=render_result.usage.model_dump(mode="json"),
+            )
+        except Exception:
+            await self._session.rollback()
+            raise
 
         return result_id, worker_output
 

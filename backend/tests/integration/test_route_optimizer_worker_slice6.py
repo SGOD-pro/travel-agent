@@ -389,10 +389,29 @@ async def test_route_optimization_worker_e2e_lifecycle(
             replan_data = replan_resp.json()
             replan_job_id = uuid.UUID(replan_data["job_id"])
 
-            # 12. Outbox routing for replan task
+            # 12. Process EXECUTION_START for replan via GraphRunnerService and verify optimizer SQS routing
+            async with session_factory() as session:
+                replan_start_stmt = select(OutboxEventModel).where(
+                    OutboxEventModel.execution_id == replan_job_id,
+                    OutboxEventModel.kind == "EXECUTION_START",
+                )
+                replan_start_outbox = (await session.execute(replan_start_stmt)).scalar_one()
+                replan_start_payload = replan_start_outbox.payload_ref or replan_start_outbox.payload
+
+            await runner.handle_execution_start(
+                event=ExecutionStartEvent(
+                    execution_id=replan_job_id,
+                    event_id=replan_start_outbox.id,
+                    workflow="ROUTE_OPTIMIZER_GRAPH",
+                    context_version=1,
+                    payload=replan_start_payload,
+                )
+            )
+
             async with session_factory() as session:
                 replan_outbox_stmt = select(OutboxEventModel).where(
-                    OutboxEventModel.execution_id == replan_job_id
+                    OutboxEventModel.execution_id == replan_job_id,
+                    OutboxEventModel.kind == "TASK_DISPATCH",
                 )
                 replan_outbox = (await session.execute(replan_outbox_stmt)).scalar_one()
                 replan_dispatch_record = replan_outbox.payload_ref
@@ -443,6 +462,14 @@ async def test_route_optimization_worker_e2e_lifecycle(
                 event=replan_reconcile_event
             )
             assert replan_reconcile_result.status == "APPLIED"
+            assert replan_reconcile_result.graph_resumed is True
+
+            await runner.handle_execution_resume(
+                event=ExecutionResumeEvent(
+                    execution_id=replan_job_id,
+                    triggered_by_task_id=replan_task_completed.id,
+                )
+            )
 
             # 15. Polling replan job -> SUCCEEDED
             replan_job_resp = await client.get(f"/api/v1/jobs/{replan_job_id}")

@@ -412,6 +412,41 @@ class WorkerFencingService:
         await self._session.commit()
         return row["lease_expiry"]
 
+    async def lock_execution(self, execution_id: uuid.UUID) -> ExecutionModel:
+        """Acquires the parent ExecutionModel row lock first and validates eligibility.
+
+        Callers that stage child rows (such as source_observations) in the same
+        transaction before calling complete_task MUST invoke this first so locks
+        are always acquired in canonical parent-first order (executions -> child rows).
+        """
+        now = datetime.now(UTC)
+        exec_stmt = (
+            select(ExecutionModel)
+            .where(ExecutionModel.id == execution_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        execution = (await self._session.execute(exec_stmt)).scalar_one_or_none()
+        if execution is None:
+            raise ExecutionNotFoundError(f"Execution {execution_id} not found")
+        if execution.status == "CANCELLED" or execution.cancelled_at is not None:
+            raise ParentCancelledError(
+                f"Execution {execution_id} was cancelled; worker completion rejected"
+            )
+        if execution.status in ("SUCCEEDED", "FAILED", "PARTIAL"):
+            raise ParentTerminalError(
+                f"Execution {execution_id} is terminal {execution.status}; completion rejected"
+            )
+        if execution.status not in ("RUNNING", "WAITING_TASKS", "CREATED"):
+            raise ParentTerminalError(
+                f"Execution {execution_id} status {execution.status} ineligible; completion rejected"
+            )
+        if execution.deadline_at <= now:
+            raise DeadlineExceededError(
+                f"Execution {execution_id} deadline passed; worker completion rejected"
+            )
+        return execution
+
     async def complete_task(
         self,
         *,

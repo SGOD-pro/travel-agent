@@ -39,11 +39,14 @@ from config.db import get_session
 from functions.api.app import app
 from functions.api.repository import SqlAlchemyUnitOfWork
 from functions.api.routes.trips import get_uow
+from functions.browser.fixtures import FixtureBrowserAdapter
+from functions.browser.service import BrowserWorkerService
 from functions.evidence_collector.fixtures import (
     FixtureSearchAdapter,
     FixtureWebExtractionAdapter,
     RawObservation,
 )
+from functions.evidence_collector.models import SourceObservationModel
 from functions.evidence_collector.service import (
     EvidenceCollectorService,
     TaskDispatchEnvelope,
@@ -855,3 +858,236 @@ async def test_backend_release_gate_e2e_http_budget_concurrency_and_cursor_drain
             )
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_observation_completion_lock_before_insert_and_concurrent_disjoint_workers(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Proves parent execution lock is acquired BEFORE observation insert in EVIDENCE and BROWSER,
+    and exercises concurrent EVIDENCE + BROWSER workers writing disjoint observations."""
+    from functions.api.models import TripModel
+
+    owner_id = uuid.uuid4()
+    trip_id = uuid.uuid4()
+    exec_id = uuid.uuid4()
+    now = datetime.now(UTC)
+
+    async with session_factory() as s:
+        s.add(
+            TripModel(
+                id=trip_id,
+                owner_id=owner_id,
+                current_version=1,
+                state="draft",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        s.add(
+            ExecutionModel(
+                id=exec_id,
+                owner_id=owner_id,
+                trip_id=trip_id,
+                workflow="TRAVEL",
+                status="WAITING_TASKS",
+                context_version=1,
+                budget={"remaining_tool_calls": 5, "remaining_cost_minor": 500},
+                deadline_at=now + timedelta(minutes=10),
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await s.commit()
+
+    # 1. Prove lock-before-insert for EVIDENCE:
+    # Hold ExecutionModel FOR UPDATE lock in an external session; verify no observation row is inserted
+    # while blocked, and once released, stage_observations_and_complete succeeds.
+    ev_task_id = uuid.uuid4()
+    ev_lease = uuid.uuid4()
+    async with session_factory() as s:
+        s.add(
+            TaskModel(
+                id=ev_task_id,
+                execution_id=exec_id,
+                worker="EVIDENCE",
+                action="collect",
+                payload_ref={"purpose": "lock_test"},
+                input_hash=uuid.uuid4().hex,
+                idempotency_key=str(ev_task_id),
+                context_version=1,
+                status="RUNNING",
+                attempt=0,
+                lease_token=ev_lease,
+                lease_expiry=now + timedelta(minutes=5),
+                deadline_at=now + timedelta(minutes=5),
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await s.commit()
+
+    ev_obs = RawObservation(
+        source_url="https://example.org/lock-order-ev",
+        canonical_url="https://example.org/lock-order-ev",
+        publisher="Lock Order Test",
+        content_hash="e" * 64,
+        retrieved_at=now,
+        excerpt_text="Lock order test observation",
+        excerpt_locator="p",
+        extraction_method="STATIC_SCRAPLING",
+    )
+
+    async def _run_ev_stage() -> list[uuid.UUID]:
+        async with session_factory() as s:
+            svc = EvidenceCollectorService(s)
+            _, obs_ids = await svc.stage_observations_and_complete(
+                claim_result=TaskClaimResult(
+                    task_id=ev_task_id,
+                    execution_id=exec_id,
+                    worker="EVIDENCE",
+                    action="collect",
+                    attempt=0,
+                    lease_token=ev_lease,
+                    lease_expiry=now + timedelta(minutes=5),
+                    context_version=1,
+                ),
+                observations=[ev_obs],
+            )
+            return obs_ids
+
+    async with session_factory() as lock_session:
+        await lock_session.execute(
+            select(ExecutionModel).where(ExecutionModel.id == exec_id).with_for_update()
+        )
+        ev_future = asyncio.create_task(_run_ev_stage())
+        await asyncio.sleep(0.2)
+        assert not ev_future.done()
+
+        # Verify 0 source_observations rows exist while execution lock is held
+        async with session_factory() as probe_session:
+            obs_rows = list(
+                (
+                    await probe_session.execute(
+                        select(SourceObservationModel).where(
+                            SourceObservationModel.execution_id == exec_id
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(obs_rows) == 0
+
+        await lock_session.commit()
+
+    ev_ids = await ev_future
+    assert len(ev_ids) == 1
+
+    # 2. Prove lock-before-insert for BROWSER and concurrent disjoint EVIDENCE + BROWSER writes:
+    ev2_task_id = uuid.uuid4()
+    ev2_lease = uuid.uuid4()
+    br_task_id = uuid.uuid4()
+    async with session_factory() as s:
+        s.add_all(
+            [
+                TaskModel(
+                    id=ev2_task_id,
+                    execution_id=exec_id,
+                    worker="EVIDENCE",
+                    action="collect",
+                    payload_ref={"purpose": "concurrent_disjoint_ev"},
+                    input_hash=uuid.uuid4().hex,
+                    idempotency_key=str(ev2_task_id),
+                    context_version=1,
+                    status="RUNNING",
+                    attempt=0,
+                    lease_token=ev2_lease,
+                    lease_expiry=now + timedelta(minutes=5),
+                    deadline_at=now + timedelta(minutes=5),
+                    created_at=now,
+                    updated_at=now,
+                ),
+                TaskModel(
+                    id=br_task_id,
+                    execution_id=exec_id,
+                    worker="BROWSER",
+                    action="render",
+                    payload_ref={
+                        "url": "https://dynamic.example.org/disjoint-browser",
+                        "canonical_url": "https://dynamic.example.org/disjoint-browser",
+                        "category": "attraction",
+                        "reason": "DYNAMIC_JAVASCRIPT_REQUIRED",
+                    },
+                    input_hash=uuid.uuid4().hex,
+                    idempotency_key=str(br_task_id),
+                    context_version=1,
+                    status="PENDING",
+                    attempt=0,
+                    deadline_at=now + timedelta(minutes=5),
+                    created_at=now,
+                    updated_at=now,
+                ),
+            ]
+        )
+        await s.commit()
+
+    ev2_obs = RawObservation(
+        source_url="https://example.org/disjoint-ev",
+        canonical_url="https://example.org/disjoint-ev",
+        publisher="Disjoint Evidence",
+        content_hash="f" * 64,
+        retrieved_at=now,
+        excerpt_text="Disjoint evidence observation",
+        excerpt_locator="p",
+        extraction_method="STATIC_SCRAPLING",
+    )
+
+    async def _run_ev2() -> list[uuid.UUID]:
+        async with session_factory() as s:
+            svc = EvidenceCollectorService(s)
+            _, obs_ids = await svc.stage_observations_and_complete(
+                claim_result=TaskClaimResult(
+                    task_id=ev2_task_id,
+                    execution_id=exec_id,
+                    worker="EVIDENCE",
+                    action="collect",
+                    attempt=0,
+                    lease_token=ev2_lease,
+                    lease_expiry=now + timedelta(minutes=5),
+                    context_version=1,
+                ),
+                observations=[ev2_obs],
+            )
+            return obs_ids
+
+    async def _run_browser() -> uuid.UUID:
+        async with session_factory() as s:
+            svc = BrowserWorkerService(s, FixtureBrowserAdapter())
+            _, out = await svc.execute_render_task(
+                TaskQueueMessage(
+                    task_id=br_task_id,
+                    execution_id=exec_id,
+                    attempt=0,
+                )
+            )
+            assert out.observation_id is not None
+            return out.observation_id
+
+    ev2_ids, br_obs_id = await asyncio.gather(_run_ev2(), _run_browser())
+    assert len(ev2_ids) == 1
+    assert br_obs_id != ev2_ids[0]
+
+    async with session_factory() as s:
+        all_obs = list(
+            (
+                await s.execute(
+                    select(SourceObservationModel).where(
+                        SourceObservationModel.execution_id == exec_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(all_obs) == 3

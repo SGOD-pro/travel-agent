@@ -526,135 +526,138 @@ class EvidenceCollectorService:
         """
         now = datetime.now(UTC)
 
-        # Deduplicate and deterministically sort observations to prevent concurrent insert deadlocks
-        deduped_observations: list[RawObservation] = []
-        seen_keys: set[tuple[str, str]] = set()
-        for obs in observations:
-            key = (obs.canonical_url, obs.content_hash)
-            if key not in seen_keys:
-                seen_keys.add(key)
-                deduped_observations.append(obs)
-        deduped_observations.sort(key=lambda o: (o.canonical_url, o.content_hash))
+        try:
+            # 0. Acquire parent execution row lock FIRST (executions -> source_observations -> tasks)
+            await self._fencing_service.lock_execution(claim_result.execution_id)
 
-        # Detect syndication and non independent corroboration (AC 4)
-        syndication_map: dict[tuple[str, str], tuple[uuid.UUID, str]] = {}
-        if deduped_observations:
-            incoming_hashes = list({obs.content_hash for obs in deduped_observations})
-            existing_obs_stmt = select(
-                SourceObservationModel.id,
-                SourceObservationModel.canonical_url,
-                SourceObservationModel.content_hash,
-            ).where(SourceObservationModel.content_hash.in_(incoming_hashes))
-            existing_res = await self._session.execute(existing_obs_stmt)
-            existing_by_hash: dict[str, list[tuple[uuid.UUID, str]]] = {}
-            for row in existing_res:
-                existing_by_hash.setdefault(row.content_hash, []).append(
-                    (row.id, row.canonical_url)
+            # Deduplicate and deterministically sort observations to prevent concurrent insert deadlocks
+            deduped_observations: list[RawObservation] = []
+            seen_keys: set[tuple[str, str]] = set()
+            for obs in observations:
+                key = (obs.canonical_url, obs.content_hash)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    deduped_observations.append(obs)
+            deduped_observations.sort(key=lambda o: (o.canonical_url, o.content_hash))
+
+            # Detect syndication and non independent corroboration (AC 4)
+            syndication_map: dict[tuple[str, str], tuple[uuid.UUID, str]] = {}
+            if deduped_observations:
+                incoming_hashes = list({obs.content_hash for obs in deduped_observations})
+                existing_obs_stmt = select(
+                    SourceObservationModel.id,
+                    SourceObservationModel.canonical_url,
+                    SourceObservationModel.content_hash,
+                ).where(SourceObservationModel.content_hash.in_(incoming_hashes))
+                existing_res = await self._session.execute(existing_obs_stmt)
+                existing_by_hash: dict[str, list[tuple[uuid.UUID, str]]] = {}
+                for row in existing_res:
+                    existing_by_hash.setdefault(row.content_hash, []).append(
+                        (row.id, row.canonical_url)
+                    )
+
+                for obs in deduped_observations:
+                    existing_matches = existing_by_hash.get(obs.content_hash, [])
+                    for match_id, match_url in existing_matches:
+                        if match_url != obs.canonical_url:
+                            syndication_map[(obs.canonical_url, obs.content_hash)] = (
+                                match_id,
+                                match_url,
+                            )
+                            break
+
+            id_map: dict[tuple[str, str], uuid.UUID] = {}
+
+            if deduped_observations:
+                obs_rows = []
+                for obs in deduped_observations:
+                    key = (obs.canonical_url, obs.content_hash)
+                    artifact_metadata = dict(obs.artifact_ref or {})
+                    if key in syndication_map:
+                        match_id, match_url = syndication_map[key]
+                        artifact_metadata["non_independent_corroboration"] = True
+                        artifact_metadata["corroborates_observation_id"] = str(match_id)
+                        artifact_metadata["syndicated_with_url"] = match_url
+
+                    obs_rows.append(
+                        {
+                            "id": uuid.uuid4(),
+                            "execution_id": claim_result.execution_id,
+                            "source_url": obs.source_url,
+                            "canonical_url": obs.canonical_url,
+                            "publisher": obs.publisher,
+                            "content_hash": obs.content_hash,
+                            "retrieved_at": obs.retrieved_at,
+                            "published_at": obs.published_at,
+                            "artifact_ref": artifact_metadata or None,
+                            "excerpt_text": obs.excerpt_text,
+                            "excerpt_locator": obs.excerpt_locator,
+                            "extraction_method": obs.extraction_method,
+                            "created_at": now,
+                        }
+                    )
+
+                # 1. Stage observations using ON CONFLICT DO NOTHING
+                insert_stmt = pg_insert(SourceObservationModel).values(obs_rows)
+                insert_stmt = insert_stmt.on_conflict_do_nothing(
+                    index_elements=["execution_id", "canonical_url", "content_hash"]
                 )
+                await self._session.execute(insert_stmt)
 
-            for obs in deduped_observations:
-                existing_matches = existing_by_hash.get(obs.content_hash, [])
-                for match_id, match_url in existing_matches:
-                    if match_url != obs.canonical_url:
-                        syndication_map[(obs.canonical_url, obs.content_hash)] = (
-                            match_id,
-                            match_url,
-                        )
-                        break
+                # 2. Query persisted row IDs for all observations
+                or_clauses = [
+                    and_(
+                        SourceObservationModel.canonical_url == obs.canonical_url,
+                        SourceObservationModel.content_hash == obs.content_hash,
+                    )
+                    for obs in deduped_observations
+                ]
+                lookup_stmt = select(
+                    SourceObservationModel.id,
+                    SourceObservationModel.canonical_url,
+                    SourceObservationModel.content_hash,
+                ).where(
+                    SourceObservationModel.execution_id == claim_result.execution_id,
+                    or_(*or_clauses),
+                )
+                res = await self._session.execute(lookup_stmt)
+                for row in res:
+                    id_map[(row.canonical_url, row.content_hash)] = row.id
 
-        id_map: dict[tuple[str, str], uuid.UUID] = {}
-
-        if deduped_observations:
-            obs_rows = []
+            ordered_obs_ids: list[uuid.UUID] = []
+            output_observations: list[dict[str, Any]] = []
             for obs in deduped_observations:
                 key = (obs.canonical_url, obs.content_hash)
-                artifact_metadata = dict(obs.artifact_ref or {})
+                row_id = id_map[key]
+                ordered_obs_ids.append(row_id)
+                obs_dict: dict[str, Any] = {
+                    "observation_id": str(row_id),
+                    "canonical_url": obs.canonical_url,
+                    "publisher": obs.publisher,
+                    "content_hash": obs.content_hash,
+                    "retrieved_at": obs.retrieved_at.isoformat(),
+                    "excerpt_text": obs.excerpt_text,
+                    "extraction_method": obs.extraction_method,
+                }
                 if key in syndication_map:
                     match_id, match_url = syndication_map[key]
-                    artifact_metadata["non_independent_corroboration"] = True
-                    artifact_metadata["corroborates_observation_id"] = str(match_id)
-                    artifact_metadata["syndicated_with_url"] = match_url
+                    obs_dict["non_independent_corroboration"] = True
+                    obs_dict["corroborates_observation_id"] = str(match_id)
+                    obs_dict["syndicated_with_url"] = match_url
 
-                obs_rows.append(
-                    {
-                        "id": uuid.uuid4(),
-                        "execution_id": claim_result.execution_id,
-                        "source_url": obs.source_url,
-                        "canonical_url": obs.canonical_url,
-                        "publisher": obs.publisher,
-                        "content_hash": obs.content_hash,
-                        "retrieved_at": obs.retrieved_at,
-                        "published_at": obs.published_at,
-                        "artifact_ref": artifact_metadata or None,
-                        "excerpt_text": obs.excerpt_text,
-                        "excerpt_locator": obs.excerpt_locator,
-                        "extraction_method": obs.extraction_method,
-                        "created_at": now,
-                    }
-                )
+                output_observations.append(obs_dict)
 
-            # 1. Stage observations using ON CONFLICT DO NOTHING
-            insert_stmt = pg_insert(SourceObservationModel).values(obs_rows)
-            insert_stmt = insert_stmt.on_conflict_do_nothing(
-                index_elements=["execution_id", "canonical_url", "content_hash"]
-            )
-            await self._session.execute(insert_stmt)
-
-            # 2. Query persisted row IDs for all observations
-            or_clauses = [
-                and_(
-                    SourceObservationModel.canonical_url == obs.canonical_url,
-                    SourceObservationModel.content_hash == obs.content_hash,
-                )
-                for obs in deduped_observations
-            ]
-            lookup_stmt = select(
-                SourceObservationModel.id,
-                SourceObservationModel.canonical_url,
-                SourceObservationModel.content_hash,
-            ).where(
-                SourceObservationModel.execution_id == claim_result.execution_id,
-                or_(*or_clauses),
-            )
-            res = await self._session.execute(lookup_stmt)
-            for row in res:
-                id_map[(row.canonical_url, row.content_hash)] = row.id
-
-        ordered_obs_ids: list[uuid.UUID] = []
-        output_observations: list[dict[str, Any]] = []
-        for obs in deduped_observations:
-            key = (obs.canonical_url, obs.content_hash)
-            row_id = id_map[key]
-            ordered_obs_ids.append(row_id)
-            obs_dict: dict[str, Any] = {
-                "observation_id": str(row_id),
-                "canonical_url": obs.canonical_url,
-                "publisher": obs.publisher,
-                "content_hash": obs.content_hash,
-                "retrieved_at": obs.retrieved_at.isoformat(),
-                "excerpt_text": obs.excerpt_text,
-                "extraction_method": obs.extraction_method,
+            output_payload = {
+                "observations": output_observations,
+                "unavailable_sources": unavailable_sources or [],
+                "browser_requests": browser_requests or [],
+                "usage": usage or {},
+                "budget_exhausted": budget_exhausted,
+                "skipped_purposes": skipped_purposes or {},
+                "fetch_outcomes": fetch_outcomes or {},
             }
-            if key in syndication_map:
-                match_id, match_url = syndication_map[key]
-                obs_dict["non_independent_corroboration"] = True
-                obs_dict["corroborates_observation_id"] = str(match_id)
-                obs_dict["syndicated_with_url"] = match_url
 
-            output_observations.append(obs_dict)
-
-        output_payload = {
-            "observations": output_observations,
-            "unavailable_sources": unavailable_sources or [],
-            "browser_requests": browser_requests or [],
-            "usage": usage or {},
-            "budget_exhausted": budget_exhausted,
-            "skipped_purposes": skipped_purposes or {},
-            "fetch_outcomes": fetch_outcomes or {},
-        }
-
-        # 3. Call complete_task: commits staged observations and completion atomically on success
-        try:
+            # 3. Call complete_task: commits staged observations and completion atomically on success
             result_id = await self._fencing_service.complete_task(
                 execution_id=claim_result.execution_id,
                 task_id=claim_result.task_id,
