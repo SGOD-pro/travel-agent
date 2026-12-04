@@ -204,6 +204,7 @@ function DashboardContent() {
   const [originLat, setOriginLat] = useState(initialPreset.originLat);
   const [originLng, setOriginLng] = useState(initialPreset.originLng);
   const [startDate, setStartDate] = useState("");
+  const [hardConstraintsText, setHardConstraintsText] = useState("");
   const [endDate, setEndDate] = useState("");
   const [adults, setAdults] = useState(2);
   const [rooms, setRooms] = useState(1);
@@ -662,6 +663,13 @@ function DashboardContent() {
         };
         if (startDate) briefPayload.start_date = startDate;
         if (endDate) briefPayload.end_date = endDate;
+        const parsedConstraints = hardConstraintsText
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (parsedConstraints.length > 0) {
+          briefPayload.hard_constraints = parsedConstraints;
+        }
         return briefPayload;
       };
 
@@ -1199,6 +1207,23 @@ function DashboardContent() {
                     </div>
                   ))}
                 </div>
+              </div>
+
+              <div className="pt-2">
+                <label
+                  htmlFor="hard-constraints-input"
+                  className="block text-[#A9B8AD] font-medium uppercase tracking-wider mb-1.5"
+                >
+                  Hard Constraints
+                </label>
+                <input
+                  id="hard-constraints-input"
+                  type="text"
+                  placeholder="e.g. must have halal dining, no lodging"
+                  value={hardConstraintsText}
+                  onChange={(e) => setHardConstraintsText(e.target.value)}
+                  className="w-full bg-[#0D1915] px-3 py-2 rounded-xl border border-[#233e32] text-[#F7F7F2] placeholder-[#687d6f] focus:outline-none"
+                />
               </div>
 
               <button

@@ -52,77 +52,136 @@ function createSignedJwt(sub: string, expOffsetSeconds = 7200): string {
   return `${header}.${payload}.${signature}`;
 }
 
-test("fresh browser flow: halal dining required, lodging excluded, HITL, reload, and reopen from Your Journeys", async ({
+test("full TRAVEL browser journey: cookie auth, HITL WAITING_USER, P1.7 halal/no-lodging, reload, and Your Journeys reopen", async ({
   browser,
 }) => {
+  test.setTimeout(120000);
   const ownerId = crypto.randomUUID();
   const token = createSignedJwt(ownerId);
-  const apiBase = "http://127.0.0.1:8000";
+  const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
 
-  const ctx = await browser.newContext();
-  await ctx.addInitScript((jwtToken) => {
-    window.localStorage.setItem("swena_auth_token", jwtToken);
-  }, token);
-  const page = await ctx.newPage();
-
-  // 1. Create trip with required halal dining and excluded lodging
-  const createRes = await page.request.post(`${apiBase}/api/v1/trips`, {
-    headers: { Authorization: `Bearer ${token}` },
-    data: {
-      brief: {
-        origin_name: "Kolkata",
-        origin_lat: 22.5726,
-        origin_lng: 88.3639,
-        destinations: [
-          { name: "Darjeeling", latitude: 27.041, longitude: 88.2663, stay_days: 2 },
-        ],
-        start_date: "2026-12-10",
-        end_date: "2026-12-12",
-        adults: 2,
-        traveler_preferences: ["hidden gems"],
-        hard_constraints: ["must have halal dining", "no lodging"],
-      },
+  const ctx1 = await browser.newContext();
+  await ctx1.addCookies([
+    {
+      name: "swena_session",
+      value: token,
+      domain: "localhost",
+      path: "/",
+      httpOnly: true,
+      sameSite: "Lax",
     },
+  ]);
+  const page1 = await ctx1.newPage();
+
+  // Scope LocalAcceptanceWorker to this test owner
+  const scopeRes = await page1.request.post(`${apiBase}/api/v1/test/register-acceptance-scope`, {
+    data: { owner_id: ownerId },
   });
-  expect(createRes.ok()).toBeTruthy();
-  const createdTrip = await createRes.json();
-  const tripId: string = createdTrip.id ?? createdTrip.trip_id;
+  expect(scopeRes.ok()).toBeTruthy();
+
+  let tripId = "";
+  let jobId = "";
+  let hitlResponsePosted = false;
+  let hitlVersionAfter = 0;
+
+  page1.on("response", async (res) => {
+    const url = res.url();
+    if (res.request().method() === "POST" && url.endsWith("/api/v1/trips") && res.status() === 201) {
+      const body = await res.json();
+      tripId = body.id;
+      await page1.request.post(`${apiBase}/api/v1/test/register-acceptance-scope`, {
+        data: { owner_id: ownerId, trip_id: tripId },
+      });
+    } else if (
+      res.request().method() === "POST" &&
+      url.includes("/api/v1/trips/") &&
+      url.endsWith("/plans") &&
+      res.status() === 202
+    ) {
+      jobId = (await res.json()).job_id;
+    } else if (
+      res.request().method() === "POST" &&
+      url.includes("/api/v1/jobs/") &&
+      url.endsWith("/responses") &&
+      res.status() === 200
+    ) {
+      hitlResponsePosted = true;
+      const body = await res.json();
+      hitlVersionAfter = Number(body.current_version ?? body.trip_version ?? 0);
+    }
+  });
+
+  // 1. Create and start trip through /dashboard UI omitting dates to force WAITING_USER
+  await page1.goto("/dashboard");
+  await page1.getByLabel("Hard Constraints").fill("must have halal dining, no lodging");
+  await page1.getByRole("button", { name: "Start Durable Plan" }).click();
+
+  await expect(page1.getByRole("button", { name: "Submit Answer" })).toBeVisible({
+    timeout: 30000,
+  });
   expect(tripId).toBeTruthy();
-
-  // 2. Start durable plan via real API (no response interception)
-  const planRes = await page.request.post(`${apiBase}/api/v1/trips/${tripId}/plans`, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Idempotency-Key": crypto.randomUUID(),
-    },
-    data: { workflow: "TRAVEL" },
-  });
-  expect(planRes.ok()).toBeTruthy();
-  const planBody = await planRes.json();
-  const jobId: string = planBody.job_id;
   expect(jobId).toBeTruthy();
   console.log(`E2E_IDS trip_id=${tripId} job_id=${jobId}`);
 
-  // 3. Open dashboard on the active job and reload mid-plan
-  await page.goto(`/dashboard?trip_id=${tripId}&job_id=${jobId}`);
-  await page.waitForTimeout(1000);
-  await page.reload();
-  expect(page.url()).toContain(`job_id=${jobId}`);
+  // 2. Answer HITL through the UI and reload mid-plan
+  await page1.getByLabel("Question start date").fill("2026-12-10");
+  await page1.getByLabel("Question end date").fill("2026-12-12");
+  await page1.getByRole("button", { name: "Submit Answer" }).click();
 
-  // Answer HITL if prompted
-  const submitAnswerBtn = page.getByRole("button", { name: "Submit Answer" });
-  if (await submitAnswerBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
-    const input = page.locator("input[type='text'], textarea").first();
-    if (await input.isVisible().catch(() => false)) {
-      await input.fill("Moderate budget, no extra stops");
+  await expect.poll(() => hitlResponsePosted, { timeout: 15000 }).toBe(true);
+  const tripAfterHitlRes = await page1.request.get(`${apiBase}/api/v1/trips/${tripId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(tripAfterHitlRes.ok()).toBeTruthy();
+  const tripAfterHitl = await tripAfterHitlRes.json();
+  expect(Number(tripAfterHitl.current_version ?? tripAfterHitl.version ?? 0)).toBeGreaterThanOrEqual(2);
+
+  await page1.reload();
+  await expect(
+    page1
+      .getByRole("button", { name: /Start Durable Plan|Retry Plan Start/i })
+      .or(page1.getByText(/Job Progress|Live Timeline|Published Stop Schedule/i))
+      .first(),
+  ).toBeVisible({ timeout: 15000 });
+  await ctx1.close();
+
+  // 3. Reopen the same job from Your Journeys in a fresh authenticated context
+  const ctx2 = await browser.newContext();
+  await ctx2.addCookies([
+    {
+      name: "swena_session",
+      value: token,
+      domain: "localhost",
+      path: "/",
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ]);
+  const page2 = await ctx2.newPage();
+
+  let postTripsCount = 0;
+  let postPlansCount = 0;
+  page2.on("request", (req) => {
+    if (req.method() === "POST" && req.url().endsWith("/api/v1/trips")) postTripsCount += 1;
+    if (req.method() === "POST" && req.url().includes("/api/v1/trips/") && req.url().endsWith("/plans")) {
+      postPlansCount += 1;
     }
-    await submitAnswerBtn.click();
-  }
+  });
 
-  // 4. Poll real job API until terminal (SUCCEEDED/FAILED/PARTIAL/WAITING_USER)
+  await page2.goto("/journeys");
+  await expect(page2.getByText("Bengaluru → Mysuru")).toBeVisible({ timeout: 15000 });
+  const resumeOrViewLink = page2
+    .getByRole("link", { name: /Resume Planning|View Itinerary|Open/i })
+    .first();
+  await resumeOrViewLink.click();
+  await expect(page2).toHaveURL(new RegExp(`trip_id=${tripId}`));
+  expect(postTripsCount).toBe(0);
+  expect(postPlansCount).toBe(0);
+
+  // Wait for terminal job status (never CREATED) and published itinerary
   let finalJobStatus = "";
-  for (let i = 0; i < 40; i++) {
-    const jRes = await page.request.get(`${apiBase}/api/v1/jobs/${jobId}`, {
+  for (let i = 0; i < 60; i++) {
+    const jRes = await page2.request.get(`${apiBase}/api/v1/jobs/${jobId}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (jRes.ok()) {
@@ -131,35 +190,31 @@ test("fresh browser flow: halal dining required, lodging excluded, HITL, reload,
       if (["SUCCEEDED", "PARTIAL", "FAILED", "CANCELLED"].includes(finalJobStatus)) {
         break;
       }
-      if (finalJobStatus === "WAITING_USER") {
-        // Answer via API if HITL appeared after reload
-        const qId = jBody.pending_questions?.[0]?.question_id;
-        if (qId) {
-          await page.request.post(`${apiBase}/api/v1/trips/${tripId}/answers`, {
-            headers: { Authorization: `Bearer ${token}` },
-            data: { question_id: qId, answer: "Confirmed" },
-          });
-        }
-      }
     }
-    await page.waitForTimeout(1000);
+    await page2.waitForTimeout(1000);
   }
   console.log(`E2E_FINAL_JOB_STATUS=${finalJobStatus}`);
   expect(["SUCCEEDED", "PARTIAL"]).toContain(finalJobStatus);
 
-  // 5. Reopen published itinerary from Your Journeys
-  await page.goto("/journeys");
-  await expect(page.getByText(/Darjeeling/i).first()).toBeVisible({ timeout: 15000 });
+  // Verify no duplicate timeline event IDs
+  const eventsRes = await page2.request.get(`${apiBase}/api/v1/jobs/${jobId}/events`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(eventsRes.ok()).toBeTruthy();
+  const eventsBody = await eventsRes.json();
+  const eventIds = (eventsBody.events ?? []).map((e: { id?: string; event_id?: string }) => e.id ?? e.event_id);
+  expect(new Set(eventIds).size).toBe(eventIds.length);
 
-  // Verify itinerary via real API: lodging excluded & no fabricated halal certification
-  const itinRes = await page.request.get(`${apiBase}/api/v1/trips/${tripId}/itinerary`, {
+  // Verify published itinerary & P1.7 constraints (lodging excluded, no fabricated halal claims)
+  const itinRes = await page2.request.get(`${apiBase}/api/v1/trips/${tripId}/itinerary`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   expect(itinRes.ok()).toBeTruthy();
   const itin = await itinRes.json();
+  expect(itin.trip_id).toBe(tripId);
   expect(itin.accommodation_research?.lodging_candidates ?? []).toHaveLength(0);
   const itinText = JSON.stringify(itin).toLowerCase();
   expect(itinText).not.toContain("certified halal");
 
-  await ctx.close();
+  await ctx2.close();
 });

@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import socket
+import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -30,6 +31,8 @@ from acceptance_worker import LocalAcceptanceWorker
 from config.config import settings
 from config.db import get_session
 from functions.api.app import create_app
+from functions.api.repository import SqlAlchemyUnitOfWork
+from functions.api.routes.trips import get_uow as trips_get_uow
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("acceptance_server")
@@ -58,6 +61,7 @@ async def lifespan(app: Any) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.warning("Acceptance fixture seeding warning: %s", e)
     worker = LocalAcceptanceWorker(session_factory)
+    app.state.acceptance_worker = worker
     worker_task = worker.start(poll_interval_s=0.2)
     logger.info("LocalAcceptanceWorker started for browser acceptance.")
     try:
@@ -83,11 +87,30 @@ async def _override_get_session() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
-from functions.api.routes.trips import get_uow as trips_get_uow
-from functions.api.repository import SqlAlchemyUnitOfWork
-
 app.dependency_overrides[get_session] = _override_get_session
 app.dependency_overrides[trips_get_uow] = lambda: SqlAlchemyUnitOfWork(acceptance_session_factory)
+
+
+@app.post("/api/v1/test/register-acceptance-scope")
+async def register_acceptance_scope(payload: dict[str, Any]) -> dict[str, Any]:
+    """Scopes LocalAcceptanceWorker to the caller's test owner_id and trip_id."""
+    from fastapi import HTTPException, status
+
+    if getattr(settings, "ENVIRONMENT", "local") == "production":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Test scope registration is strictly forbidden in production environments",
+        )
+    worker: LocalAcceptanceWorker | None = getattr(app.state, "acceptance_worker", None)
+    if worker is None:
+        raise HTTPException(status_code=503, detail="Acceptance worker not initialized")
+    owner_raw = payload.get("owner_id")
+    trip_raw = payload.get("trip_id")
+    worker.register_scope(
+        owner_id=uuid.UUID(str(owner_raw)) if owner_raw else None,
+        trip_id=uuid.UUID(str(trip_raw)) if trip_raw else None,
+    )
+    return {"status": "ok"}
 
 
 @app.post("/api/v1/test/reset-replan-fixtures")

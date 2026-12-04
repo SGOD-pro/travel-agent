@@ -186,7 +186,7 @@ test.describe("Your Journeys & Cross-Device Trip Resume", () => {
     const page = await ctx.newPage();
 
     // 1. Create two real trips owned by the same user via API
-    const apiBase = "http://127.0.0.1:8010";
+    const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
     const brief = {
       origin_name: "Bengaluru",
       origin_lat: 12.9716,
