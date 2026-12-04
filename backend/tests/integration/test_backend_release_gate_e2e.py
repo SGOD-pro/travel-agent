@@ -1237,3 +1237,25 @@ def test_api_and_evidence_models_do_not_import_scrapling_or_browser_libs() -> No
         check=False,
     )
     assert res_col.returncode == 0, res_col.stderr
+
+
+def test_orchestrator_budget_does_not_import_api_or_fastapi() -> None:
+    """Proves importing orchestrator.execution.budget does not load API handler or FastAPI."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    probe = (
+        "import sys; "
+        "import functions.orchestrator.execution.budget; "
+        "loaded = [m for m in ('fastapi', 'functions.api', 'functions.api.handler') if m in sys.modules]; "
+        "assert not loaded, f'Unexpected API/FastAPI modules loaded: {loaded}'"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(Path(__file__).resolve().parents[2]),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
