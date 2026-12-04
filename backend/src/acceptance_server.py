@@ -83,7 +83,11 @@ async def _override_get_session() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
+from functions.api.routes.trips import get_uow as trips_get_uow
+from functions.api.repository import SqlAlchemyUnitOfWork
+
 app.dependency_overrides[get_session] = _override_get_session
+app.dependency_overrides[trips_get_uow] = lambda: SqlAlchemyUnitOfWork(acceptance_session_factory)
 
 
 @app.post("/api/v1/test/reset-replan-fixtures")
