@@ -2,8 +2,8 @@
 
 Splits locked runtime dependencies per artifact (keeping all versions pinned
 to uv.lock), enforces the 250 MB AWS Lambda unpacked size limit, imports every
-declared SAM handler in Python 3.12, and runs representative fixture invocations
-for api, browser, and route_optimizer.
+declared SAM handler in Python 3.12, exercises the API and optimizer with smoke
+fixtures, and renders a local page using the packaged Obscura runtime.
 """
 
 from __future__ import annotations
@@ -134,52 +134,6 @@ EXCLUDED_PACKAGES: dict[str, set[str]] = {
         "shapely",
         "geoalchemy2",
     },
-    "browser": {
-        "patchright",
-        "scrapling",
-        "curl-cffi",
-        "browserforge",
-        "apify-fingerprint-datapoints",
-        "ipython",
-        "jedi",
-        "parso",
-        "pygments",
-        "zstandard",
-        "lxml",
-        "cssselect",
-        "protego",
-        "tld",
-        "w3lib",
-        "markdownify",
-        "beautifulsoup4",
-        "soupsieve",
-        "psycopg",
-        "psycopg-binary",
-        "psycopg-pool",
-        "langgraph-checkpoint-postgres",
-        "ortools",
-        "pandas",
-        "absl-py",
-        "protobuf",
-        "immutabledict",
-        "fastapi",
-        "mangum",
-        "uvicorn",
-        "uvloop",
-        "watchfiles",
-        "httptools",
-        "langgraph",
-        "langchain-core",
-        "langchain-protocol",
-        "langgraph-checkpoint",
-        "langgraph-prebuilt",
-        "langgraph-sdk",
-        "langsmith",
-        "reportlab",
-        "pillow",
-        "shapely",
-        "geoalchemy2",
-    },
     "route_optimizer": {
         "playwright",
         "patchright",
@@ -269,14 +223,6 @@ resp = handler({
 }, None)
 assert resp["statusCode"] == 200, f"Unexpected health response: {resp}"
 """
-    elif name == "browser":
-        extra = """
-import asyncio
-from functions.browser.fixtures import FixtureBrowserAdapter
-adapter = FixtureBrowserAdapter()
-res = asyncio.run(adapter.render("https://example.com/smoke", timeout_seconds=5))
-assert res.status.value == "SUCCESS"
-"""
     elif name == "route_optimizer":
         extra = """
 import asyncio
@@ -318,6 +264,30 @@ assert sol.status.value in ("OPTIMAL", "FEASIBLE")
         )
 
 
+def _build_browser_artifact(
+    artifact_dir: Path, zip_path: Path, locked_requirements: Path
+) -> tuple[int, int, str]:
+    from functions.browser.packaging import (
+        build_isolated_browser_artifact,
+        verify_browser_startup_and_render_isolated_environment,
+        verify_handler_in_clean_environment,
+        verify_obscura_lambda_compatibility,
+    )
+
+    _, _, unpacked_bytes, zip_bytes, _ = build_isolated_browser_artifact(
+        output_dir=artifact_dir,
+        zip_path=zip_path,
+        force_reinstall=True,
+        locked_constraints=locked_requirements,
+    )
+    verify_obscura_lambda_compatibility(artifact_dir / "bin" / "obscura")
+    verify_handler_in_clean_environment(artifact_dir)
+    verify_browser_startup_and_render_isolated_environment(artifact_dir)
+    with zip_path.open("rb") as artifact:
+        digest = hashlib.file_digest(artifact, "sha256").hexdigest()
+    return unpacked_bytes, zip_bytes, digest
+
+
 def main() -> int:
     BUILD_ROOT.mkdir(parents=True, exist_ok=True)
     lock_req = BUILD_ROOT / "requirements.lock.txt"
@@ -342,54 +312,61 @@ def main() -> int:
     any_failed = False
     for name, handlers in ARTIFACTS.items():
         art_dir = BUILD_ROOT / name
-        if art_dir.exists():
-            shutil.rmtree(art_dir)
-        art_dir.mkdir(parents=True, exist_ok=True)
-
-        req_file = BUILD_ROOT / f"requirements.{name}.txt"
-        _filter_requirements(lock_req, EXCLUDED_PACKAGES[name], req_file)
-        subprocess.run(
-            [
-                "uv",
-                "pip",
-                "install",
-                "--no-deps",
-                "--python-version",
-                "3.12",
-                "--python-platform",
-                "x86_64-manylinux_2_28",
-                "--target",
-                str(art_dir),
-                "-r",
-                str(req_file),
-            ],
-            cwd=str(BACKEND_ROOT),
-            check=True,
-        )
-
-        for pkg in ("config", "contracts", "functions", "middleware"):
-            shutil.copytree(
-                SRC_ROOT / pkg,
-                art_dir / pkg,
-                dirs_exist_ok=True,
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".aws-sam"),
-            )
-
-        unpacked_bytes = _dir_size_bytes(art_dir)
-        within_limit = unpacked_bytes <= MAX_UNPACKED_BYTES
-        error_msg: str | None = None
-        zip_bytes = 0
+        zip_path = BUILD_ROOT / f"{name}.zip"
+        zip_path.unlink(missing_ok=True)
+        unpacked_bytes = zip_bytes = 0
         sha256 = ""
+        error_msg: str | None = None
 
         try:
-            if not within_limit:
-                raise RuntimeError(
-                    f"Artifact {name} exceeds 250 MB Lambda unpacked limit: "
-                    f"{unpacked_bytes} > {MAX_UNPACKED_BYTES}"
+            if name == "browser":
+                unpacked_bytes, zip_bytes, sha256 = _build_browser_artifact(
+                    art_dir, zip_path, lock_req
                 )
-            _smoke_test_artifact(name, art_dir, handlers)
-            zip_bytes, sha256 = _zip_artifact(art_dir, BUILD_ROOT / f"{name}.zip")
+            else:
+                if art_dir.exists():
+                    shutil.rmtree(art_dir)
+                art_dir.mkdir(parents=True, exist_ok=True)
+
+                req_file = BUILD_ROOT / f"requirements.{name}.txt"
+                _filter_requirements(lock_req, EXCLUDED_PACKAGES[name], req_file)
+                subprocess.run(
+                    [
+                        "uv",
+                        "pip",
+                        "install",
+                        "--no-deps",
+                        "--python-version",
+                        "3.12",
+                        "--python-platform",
+                        "x86_64-manylinux_2_28",
+                        "--target",
+                        str(art_dir),
+                        "-r",
+                        str(req_file),
+                    ],
+                    cwd=str(BACKEND_ROOT),
+                    check=True,
+                )
+
+                for pkg in ("config", "contracts", "functions", "middleware"):
+                    shutil.copytree(
+                        SRC_ROOT / pkg,
+                        art_dir / pkg,
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".aws-sam"),
+                    )
+                unpacked_bytes = _dir_size_bytes(art_dir)
+                if unpacked_bytes > MAX_UNPACKED_BYTES:
+                    raise RuntimeError(
+                        f"Artifact {name} exceeds 250 MB Lambda unpacked limit: "
+                        f"{unpacked_bytes} > {MAX_UNPACKED_BYTES}"
+                    )
+                _smoke_test_artifact(name, art_dir, handlers)
+                zip_bytes, sha256 = _zip_artifact(art_dir, zip_path)
         except Exception as exc:
+            zip_path.unlink(missing_ok=True)
+            unpacked_bytes = _dir_size_bytes(art_dir)
             any_failed = True
             error_msg = str(exc)
 
@@ -402,7 +379,7 @@ def main() -> int:
                 "unpacked_bytes": unpacked_bytes,
                 "zip_bytes": zip_bytes,
                 "sha256": sha256 or None,
-                "within_250mb_limit": within_limit,
+                "within_250mb_limit": 0 < unpacked_bytes <= MAX_UNPACKED_BYTES,
                 "handlers_verified": handlers if error_msg is None else [],
                 "error": error_msg,
             }

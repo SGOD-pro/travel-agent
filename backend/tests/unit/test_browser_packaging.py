@@ -15,6 +15,7 @@ Validates:
 from __future__ import annotations
 
 import os
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -38,12 +39,29 @@ from functions.browser.packaging import (
     verify_browser_startup_and_render_isolated_environment,
     verify_handler_in_clean_environment,
     verify_obscura_binary_artifact,
+    verify_obscura_lambda_compatibility,
 )
 
 BROWSER_DIR = Path(__file__).resolve().parents[2] / "src" / "functions" / "browser"
 TEMPLATE_PATH = BROWSER_DIR / "template.yaml"
 REQUIREMENTS_PATH = BROWSER_DIR / "requirements.txt"
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("glibc_version", ["2.34", "2.35"])
+def test_obscura_lambda_glibc_gate(monkeypatch: pytest.MonkeyPatch, glibc_version: str) -> None:
+    monkeypatch.setattr("functions.browser.packaging.shutil.which", lambda _: "/usr/bin/readelf")
+    monkeypatch.setattr(
+        "functions.browser.packaging.subprocess.run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args, 0, stdout=f"Name: GLIBC_{glibc_version}"
+        ),
+    )
+    if glibc_version == "2.35":
+        with pytest.raises(RuntimeError, match="Obscura requires GLIBC_2.35"):
+            verify_obscura_lambda_compatibility(Path("bin/obscura"))
+    else:
+        verify_obscura_lambda_compatibility(Path("bin/obscura"))
 
 REQUIRED_BROWSER_PACKAGES = {
     "pydantic",

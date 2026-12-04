@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -135,6 +136,7 @@ def build_isolated_browser_artifact(
     zip_path: Path | None = None,
     python_bin: str | Path | None = None,
     force_reinstall: bool = False,
+    locked_constraints: Path | None = None,
 ) -> tuple[Path, Path, int, int, int]:
     """Builds an isolated artifact containing browser code, permitted shared support, and dependencies.
 
@@ -155,7 +157,10 @@ def build_isolated_browser_artifact(
     output_dir = output_dir.resolve()
     zip_path = zip_path.resolve()
 
-    requirements_hash = hashlib.sha256(requirements_path.read_bytes()).hexdigest()
+    requirements = requirements_path.read_bytes()
+    if locked_constraints is not None:
+        requirements += b"\0" + locked_constraints.read_bytes()
+    requirements_hash = hashlib.sha256(requirements).hexdigest()
     hash_file = output_dir / ".requirements.hash"
 
     cached_dependencies_valid = (
@@ -188,8 +193,16 @@ def build_isolated_browser_artifact(
             str(requirements_path),
             "--link-mode=copy",
         ]
+        if locked_constraints is not None:
+            cmd.extend([
+                "--constraint", str(locked_constraints.resolve()),
+                "--python-platform", "x86_64-manylinux_2_28",
+                "--only-binary", ":all:",
+            ])
         res = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if res.returncode != 0:
+            if locked_constraints is not None:
+                raise RuntimeError(f"Failed to install locked browser dependencies: {res.stderr}")
             # Fallback to standard pip if uv pip fails
             pip_cmd = [
                 runtime_python,
@@ -689,6 +702,31 @@ def verify_obscura_binary_artifact(
         "binary_path": resolved,
         "size_bytes": os.path.getsize(resolved),
     }
+
+
+def verify_obscura_lambda_compatibility(binary_path: Path) -> None:
+    """Reject binaries that require a newer glibc than the Python 3.12 Lambda runtime."""
+    readelf = shutil.which("readelf")
+    if readelf is None:
+        raise RuntimeError("readelf is required to verify the staging Obscura binary")
+
+    result = subprocess.run(
+        [readelf, "--version-info", str(binary_path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    versions = [
+        (int(major), int(minor))
+        for major, minor in re.findall(r"\bGLIBC_(\d+)\.(\d+)", result.stdout)
+    ]
+    if versions and max(versions) > (2, 34):
+        major, minor = max(versions)
+        raise RuntimeError(
+            f"Obscura requires GLIBC_{major}.{minor}, but Lambda Python 3.12 uses GLIBC_2.34. "
+            "Build the pinned binary with backend/scripts/build_obscura_al2023.sh "
+            "and use build/bin/al2023/obscura."
+        )
 
 
 if __name__ == "__main__":

@@ -239,6 +239,14 @@ Obscura is now the sole production browser engine. Dual engine fallback and Chro
 - Zero stealth or CAPTCHA solving: ENFORCED
 
 ### 7. Packaging Measurements and Limits
+
+The five-artifact staging build uses the standalone browser packager. From `backend`, run
+`bash scripts/build_obscura_al2023.sh` and then `uv run --locked python scripts/build_staging_artifacts.py`.
+The browser build installs its worker dependencies constrained by `uv.lock`, stages `bin/obscura`,
+checks the executable's glibc requirements with `readelf`, and runs the isolated JavaScript render.
+The upstream v0.2.7 Linux release archive runs on suitable local hosts and requires `GLIBC_2.35`.
+Use the AL2023 build for Lambda Python 3.12 staging, which uses glibc 2.34.
+
 - Standalone function package unpacked size: 247,741,412 bytes (236.26 MB, within 250 MB ceiling)
 - Standalone function compressed ZIP size: 94,845,952 bytes (90.45 MB, within 100 MB target)
 - External Lambda layers: 0 MB (Sparticuz layer removed completely)
