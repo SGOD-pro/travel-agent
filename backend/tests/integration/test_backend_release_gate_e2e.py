@@ -1199,3 +1199,41 @@ def test_staging_handler_imports_and_api_health_smoke() -> None:
     with TestClient(app) as client:
         resp = client.get("/health")
         assert resp.status_code == 200
+
+
+def test_api_and_evidence_models_do_not_import_scrapling_or_browser_libs() -> None:
+    """Proves API/model imports do not load Scrapling/Playwright, while collector still loads Scrapling."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    api_probe = (
+        "import sys; "
+        "import functions.api.handler; "
+        "import functions.evidence_collector.models; "
+        "loaded = [m for m in ('scrapling', 'playwright', 'patchright') if m in sys.modules]; "
+        "assert not loaded, f'Unexpected scraper/browser modules loaded: {loaded}'"
+    )
+    res_api = subprocess.run(
+        [sys.executable, "-c", api_probe],
+        cwd=str(Path(__file__).resolve().parents[2]),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_api.returncode == 0, res_api.stderr
+
+    collector_probe = (
+        "import sys; "
+        "from functions.evidence_collector.scrapling_adapter import ScraplingExtractionAdapter; "
+        "assert callable(ScraplingExtractionAdapter); "
+        "assert 'scrapling' in sys.modules"
+    )
+    res_col = subprocess.run(
+        [sys.executable, "-c", collector_probe],
+        cwd=str(Path(__file__).resolve().parents[2]),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_col.returncode == 0, res_col.stderr

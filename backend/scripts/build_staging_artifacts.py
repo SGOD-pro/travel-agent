@@ -42,9 +42,21 @@ EXCLUDED_PACKAGES: dict[str, set[str]] = {
     "api": {
         "playwright",
         "patchright",
+        "scrapling",
+        "curl-cffi",
+        "browserforge",
+        "apify-fingerprint-datapoints",
         "ipython",
         "jedi",
         "parso",
+        "lxml",
+        "cssselect",
+        "protego",
+        "tld",
+        "w3lib",
+        "markdownify",
+        "beautifulsoup4",
+        "soupsieve",
         "psycopg",
         "psycopg-binary",
         "psycopg-pool",
@@ -58,9 +70,21 @@ EXCLUDED_PACKAGES: dict[str, set[str]] = {
     "orchestrator": {
         "playwright",
         "patchright",
+        "scrapling",
+        "curl-cffi",
+        "browserforge",
+        "apify-fingerprint-datapoints",
         "ipython",
         "jedi",
         "parso",
+        "lxml",
+        "cssselect",
+        "protego",
+        "tld",
+        "w3lib",
+        "markdownify",
+        "beautifulsoup4",
+        "soupsieve",
         "psycopg",
         "psycopg-binary",
         "psycopg-pool",
@@ -316,6 +340,7 @@ def main() -> int:
     )
 
     report: list[dict[str, object]] = []
+    any_failed = False
     for name, handlers in ARTIFACTS.items():
         art_dir = BUILD_ROOT / name
         if art_dir.exists():
@@ -352,29 +377,40 @@ def main() -> int:
             )
 
         unpacked_bytes = _dir_size_bytes(art_dir)
-        if unpacked_bytes > MAX_UNPACKED_BYTES:
-            raise RuntimeError(
-                f"Artifact {name} exceeds 250 MB Lambda unpacked limit: "
-                f"{unpacked_bytes} > {MAX_UNPACKED_BYTES}"
-            )
+        within_limit = unpacked_bytes <= MAX_UNPACKED_BYTES
+        error_msg: str | None = None
+        zip_bytes = 0
+        sha256 = ""
 
-        _smoke_test_artifact(name, art_dir, handlers)
-        zip_bytes, sha256 = _zip_artifact(art_dir, BUILD_ROOT / f"{name}.zip")
+        try:
+            if not within_limit:
+                raise RuntimeError(
+                    f"Artifact {name} exceeds 250 MB Lambda unpacked limit: "
+                    f"{unpacked_bytes} > {MAX_UNPACKED_BYTES}"
+                )
+            _smoke_test_artifact(name, art_dir, handlers)
+            zip_bytes, sha256 = _zip_artifact(art_dir, BUILD_ROOT / f"{name}.zip")
+        except Exception as exc:
+            any_failed = True
+            error_msg = str(exc)
+
         report.append(
             {
                 "artifact": name,
+                "status": "PASS" if error_msg is None else "FAIL",
                 "path": str(art_dir),
-                "zip_path": str(BUILD_ROOT / f"{name}.zip"),
+                "zip_path": str(BUILD_ROOT / f"{name}.zip") if sha256 else None,
                 "unpacked_bytes": unpacked_bytes,
                 "zip_bytes": zip_bytes,
-                "sha256": sha256,
-                "within_250mb_limit": unpacked_bytes <= MAX_UNPACKED_BYTES,
-                "handlers_verified": handlers,
+                "sha256": sha256 or None,
+                "within_250mb_limit": within_limit,
+                "handlers_verified": handlers if error_msg is None else [],
+                "error": error_msg,
             }
         )
 
     print(json.dumps(report, indent=2))
-    return 0
+    return 1 if any_failed else 0
 
 
 if __name__ == "__main__":
