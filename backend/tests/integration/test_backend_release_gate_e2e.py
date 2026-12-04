@@ -1155,3 +1155,47 @@ async def test_sqs_transport_routes_all_outbox_kinds_and_skips_unconfigured_term
         "https://sqs.ap-south-1.amazonaws.com/123456789012/optimizer-q",
         "https://sqs.ap-south-1.amazonaws.com/123456789012/comp-q",
     ]
+
+
+def test_staging_transport_fails_closed_when_required_queues_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prevents staging from silently discarding messages via NullTransportAdapter when queue URLs are missing."""
+    from functions.orchestrator.execution.transport import build_sqs_transport
+
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+    monkeypatch.setenv("OUTBOX_QUEUE_URL", "https://sqs.ap-south-1.amazonaws.com/123456789012/outbox")
+    monkeypatch.delenv("EXECUTION_EVENTS_QUEUE_URL", raising=False)
+    monkeypatch.delenv("COMPLETION_EVENTS_QUEUE_URL", raising=False)
+    monkeypatch.delenv("EVIDENCE_COLLECTOR_QUEUE_URL", raising=False)
+    monkeypatch.delenv("BROWSER_WORKER_QUEUE_URL", raising=False)
+    monkeypatch.delenv("ROUTE_OPTIMIZER_QUEUE_URL", raising=False)
+
+    with pytest.raises(RuntimeError, match="Missing required SQS queue configuration for staging"):
+        build_sqs_transport()
+
+
+def test_staging_handler_imports_and_api_health_smoke() -> None:
+    """Smoke-tests FastAPI Mangum handler and all 4 worker handler imports."""
+    from fastapi.testclient import TestClient
+
+    from functions.api.app import app
+    from functions.api.handler import handler as api_handler
+    from functions.browser.consumer import lambda_handler as browser_handler
+    from functions.evidence_collector.consumer import lambda_handler as evidence_handler
+    from functions.orchestrator.execution.completion_consumer import (
+        lambda_handler as completion_handler,
+    )
+    from functions.orchestrator.execution.consumer import lambda_handler as graph_handler
+    from functions.route_optimizer.consumer import handler as optimizer_handler
+
+    assert callable(api_handler)
+    assert callable(graph_handler)
+    assert callable(completion_handler)
+    assert callable(evidence_handler)
+    assert callable(browser_handler)
+    assert callable(optimizer_handler)
+
+    with TestClient(app) as client:
+        resp = client.get("/health")
+        assert resp.status_code == 200

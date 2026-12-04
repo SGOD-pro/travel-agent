@@ -216,36 +216,57 @@ def build_sqs_transport() -> TransportAdapter:
 
     Use SqsTransportAdapter directly only when you already hold a configured client.
     """
+    env = os.environ.get("ENVIRONMENT", "local").strip().lower()
+    is_strict_env = env in ("staging", "production")
+
     queue_url = os.environ.get("OUTBOX_QUEUE_URL") or os.environ.get("SQS_QUEUE_URL", "")
+    exec_events_queue = os.environ.get("EXECUTION_EVENTS_QUEUE_URL", "")
+    comp_events_queue = os.environ.get("COMPLETION_EVENTS_QUEUE_URL", "")
+    evidence_queue = os.environ.get("EVIDENCE_COLLECTOR_QUEUE_URL", "")
+    browser_queue = os.environ.get("BROWSER_WORKER_QUEUE_URL", "")
+    optimizer_queue = (
+        os.environ.get("ROUTE_OPTIMIZER_QUEUE_URL")
+        or os.environ.get("OPTIMIZER_WORKER_QUEUE_URL")
+        or os.environ.get("OPTIMIZER_QUEUE_URL")
+        or ""
+    )
+
+    if is_strict_env:
+        missing: list[str] = []
+        if not queue_url:
+            missing.append("OUTBOX_QUEUE_URL/SQS_QUEUE_URL")
+        if not exec_events_queue:
+            missing.append("EXECUTION_EVENTS_QUEUE_URL")
+        if not comp_events_queue:
+            missing.append("COMPLETION_EVENTS_QUEUE_URL")
+        if not evidence_queue:
+            missing.append("EVIDENCE_COLLECTOR_QUEUE_URL")
+        if not browser_queue:
+            missing.append("BROWSER_WORKER_QUEUE_URL")
+        if not optimizer_queue:
+            missing.append("ROUTE_OPTIMIZER_QUEUE_URL")
+        if missing:
+            raise RuntimeError(
+                f"Missing required SQS queue configuration for {env}: {', '.join(missing)}"
+            )
+
     if not queue_url:
         logger.warning("OUTBOX_QUEUE_URL not set; using NullTransportAdapter (messages discarded)")
         return NullTransportAdapter()
 
     worker_queues: dict[str, str] = {}
-    evidence_queue = os.environ.get("EVIDENCE_COLLECTOR_QUEUE_URL")
     if evidence_queue:
         worker_queues["EVIDENCE"] = evidence_queue
-
-    browser_queue = os.environ.get("BROWSER_WORKER_QUEUE_URL")
     if browser_queue:
         worker_queues["BROWSER"] = browser_queue
-
-    optimizer_queue = (
-        os.environ.get("ROUTE_OPTIMIZER_QUEUE_URL")
-        or os.environ.get("OPTIMIZER_WORKER_QUEUE_URL")
-        or os.environ.get("OPTIMIZER_QUEUE_URL")
-    )
     if optimizer_queue:
         worker_queues["OPTIMIZER"] = optimizer_queue
         worker_queues["ROUTE_OPTIMIZER"] = optimizer_queue
 
     kind_queues: dict[str, str] = {}
-    exec_events_queue = os.environ.get("EXECUTION_EVENTS_QUEUE_URL")
     if exec_events_queue:
         kind_queues["EXECUTION_START"] = exec_events_queue
         kind_queues["EXECUTION_RESUME"] = exec_events_queue
-
-    comp_events_queue = os.environ.get("COMPLETION_EVENTS_QUEUE_URL")
     if comp_events_queue:
         kind_queues["TASK_COMPLETED"] = comp_events_queue
         kind_queues["TASK_FAILED"] = comp_events_queue

@@ -20,6 +20,46 @@ Parameters:
     Type: String
     Default: ''
     Description: Optional override for outbox queue URL
+  EvidenceCollectorQueueUrl:
+    Type: String
+    Default: ''
+    Description: SQS queue URL for EVIDENCE worker tasks
+  BrowserWorkerQueueUrl:
+    Type: String
+    Default: ''
+    Description: SQS queue URL for BROWSER worker tasks
+  RouteOptimizerQueueUrl:
+    Type: String
+    Default: ''
+    Description: SQS queue URL for OPTIMIZER worker tasks
+  EvidenceCollectorQueueArn:
+    Type: String
+    Default: 'arn:aws:sqs:ap-south-1:123456789012:evidence-collector-task-dispatch-staging'
+    Description: SQS queue ARN for EVIDENCE worker tasks
+  BrowserWorkerQueueArn:
+    Type: String
+    Default: 'arn:aws:sqs:ap-south-1:123456789012:browser-escalation-task-dispatch-staging'
+    Description: SQS queue ARN for BROWSER worker tasks
+  RouteOptimizerQueueArn:
+    Type: String
+    Default: 'arn:aws:sqs:ap-south-1:123456789012:route-optimizer-task-dispatch-staging'
+    Description: SQS queue ARN for OPTIMIZER worker tasks
+  DbSsl:
+    Type: String
+    Default: 'true'
+    Description: Enforce TLS for PostgreSQL asyncpg connections
+  LlmProvider:
+    Type: String
+    Default: bedrock
+    Description: LLM provider mode (bedrock or fixture)
+  WeatherProvider:
+    Type: String
+    Default: open_meteo
+    Description: Weather provider mode (open_meteo or fixture)
+  LayaEndpointUrl:
+    Type: String
+    Default: ''
+    Description: Optional LAYA endpoint URL (empty disables LAYA)
 
 Globals:
   Function:
@@ -30,7 +70,16 @@ Globals:
       Variables:
         ENVIRONMENT: !Ref Environment
         DATABASE_URL: !Ref DatabaseUrl
+        DB_SSL: !Ref DbSsl
         OUTBOX_QUEUE_URL: !Ref OutboxQueueUrl
+        EXECUTION_EVENTS_QUEUE_URL: !Ref ExecutionEventsQueue
+        COMPLETION_EVENTS_QUEUE_URL: !Ref CompletionEventsQueue
+        EVIDENCE_COLLECTOR_QUEUE_URL: !Ref EvidenceCollectorQueueUrl
+        BROWSER_WORKER_QUEUE_URL: !Ref BrowserWorkerQueueUrl
+        ROUTE_OPTIMIZER_QUEUE_URL: !Ref RouteOptimizerQueueUrl
+        LLM_PROVIDER: !Ref LlmProvider
+        WEATHER_PROVIDER: !Ref WeatherProvider
+        LAYA_ENDPOINT_URL: !Ref LayaEndpointUrl
 
 Resources:
   # ============================================================================
@@ -93,6 +142,15 @@ Resources:
       FunctionName: !Sub 'orchestrator-graph-runner-${Environment}'
       Handler: functions.orchestrator.execution.consumer.lambda_handler
       CodeUri: ../../
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                - !Sub 'arn:aws:bedrock:*::foundation-model/amazon.nova-lite-v1:0'
+                - !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/apac.amazon.nova-lite-v1:0'
       Description: SQS consumer for EXECUTION_START and EXECUTION_RESUME events
       Events:
         ExecutionEventsBatch:
@@ -109,6 +167,15 @@ Resources:
       FunctionName: !Sub 'orchestrator-completion-consumer-${Environment}'
       Handler: functions.orchestrator.execution.completion_consumer.lambda_handler
       CodeUri: ../../
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                - !Sub 'arn:aws:bedrock:*::foundation-model/amazon.nova-lite-v1:0'
+                - !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/apac.amazon.nova-lite-v1:0'
       Description: SQS consumer for TASK_COMPLETED and TASK_FAILED receipts
       Events:
         CompletionEventsBatch:
@@ -144,6 +211,18 @@ Resources:
       FunctionName: !Sub 'orchestrator-scheduled-relay-${Environment}'
       Handler: functions.orchestrator.execution.scheduled.relay_handler
       CodeUri: ../../
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sqs:SendMessage
+                - sqs:GetQueueAttributes
+              Resource:
+                - !GetAtt ExecutionEventsQueue.Arn
+                - !GetAtt CompletionEventsQueue.Arn
+                - !Ref EvidenceCollectorQueueArn
+                - !Ref BrowserWorkerQueueArn
+                - !Ref RouteOptimizerQueueArn
       Description: Bounded scheduled outbox relay execution loop
       Timeout: 60
       Events:

@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: FastAPI Staging HTTP API SAM Template (API Gateway HTTP API + Mangum Lambda).
+
+Parameters:
+  Environment:
+    Type: String
+    Default: staging
+    AllowedValues:
+      - local
+      - staging
+      - production
+    Description: Deployment target environment
+  DatabaseUrl:
+    Type: String
+    NoEcho: true
+    Description: PostgreSQL connection string with asyncpg dialect
+  DbSsl:
+    Type: String
+    Default: 'true'
+    Description: Enforce TLS for PostgreSQL asyncpg connections
+  AuthIssuer:
+    Type: String
+    Default: https://oauth21.vercel.app
+  JwksUrl:
+    Type: String
+    Default: https://oauth21.vercel.app/.well-known/jwks.json
+  ClientId:
+    Type: String
+    Default: swena_travel_agent_client
+
+Resources:
+  TravelApiHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins:
+          - '*'
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          - OPTIONS
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+          - Idempotency-Key
+
+  TravelApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'travel-api-${Environment}'
+      Runtime: python3.12
+      Handler: functions.api.handler.handler
+      CodeUri: ../../../build/api
+      MemorySize: 1024
+      Timeout: 30
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          DATABASE_URL: !Ref DatabaseUrl
+          DB_SSL: !Ref DbSsl
+          ALLOW_DEV_LOCAL_USER: 'false'
+          AUTH_ISSUER: !Ref AuthIssuer
+          JWKS_URL: !Ref JwksUrl
+          CLIENT_ID: !Ref ClientId
+      Events:
+        ProxyApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TravelApiHttpApi
+            Path: /{proxy+}
+            Method: ANY
+
+Outputs:
+  TravelApiUrl:
+    Description: HTTP API endpoint URL for FastAPI staging
+    Value: !Sub 'https://${TravelApiHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
