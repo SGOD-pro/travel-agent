@@ -1248,8 +1248,8 @@ def test_orchestrator_budget_does_not_import_api_or_fastapi() -> None:
     probe = (
         "import sys; "
         "import functions.orchestrator.execution.budget; "
-        "loaded = [m for m in ('fastapi', 'functions.api', 'functions.api.handler') if m in sys.modules]; "
-        "assert not loaded, f'Unexpected API/FastAPI modules loaded: {loaded}'"
+        "loaded = [m for m in ('fastapi', 'langgraph', 'functions.api', 'functions.api.handler') if m in sys.modules]; "
+        "assert not loaded, f'Unexpected API/FastAPI/LangGraph modules loaded: {loaded}'"
     )
     res = subprocess.run(
         [sys.executable, "-c", probe],
