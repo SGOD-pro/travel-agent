@@ -30,6 +30,11 @@ Globals:
     Runtime: python3.12
     Timeout: 120
     MemorySize: 512
+    VpcConfig: !If
+      - HasVpcConfig
+      - SubnetIds: !Ref PrivateSubnetIds
+        SecurityGroupIds: !Ref LambdaSecurityGroupIds
+      - !Ref AWS::NoValue
     Environment:
       Variables:
         ENVIRONMENT: !Ref Environment

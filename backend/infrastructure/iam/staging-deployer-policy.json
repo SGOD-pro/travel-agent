@@ -1,0 +1,140 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CloudFormationStagingStacks",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:CreateStack",
+        "cloudformation:UpdateStack",
+        "cloudformation:DeleteStack",
+        "cloudformation:DescribeStacks",
+        "cloudformation:DescribeStackEvents",
+        "cloudformation:DescribeStackResources",
+        "cloudformation:GetTemplate",
+        "cloudformation:CreateChangeSet",
+        "cloudformation:ExecuteChangeSet",
+        "cloudformation:DescribeChangeSet",
+        "cloudformation:DeleteChangeSet",
+        "cloudformation:GetTemplateSummary",
+        "cloudformation:ValidateTemplate"
+      ],
+      "Resource": [
+        "arn:aws:cloudformation:ap-south-1:*:stack/travel-api-staging/*",
+        "arn:aws:cloudformation:ap-south-1:*:stack/orchestrator-staging/*",
+        "arn:aws:cloudformation:ap-south-1:*:stack/evidence-collector-staging/*",
+        "arn:aws:cloudformation:ap-south-1:*:stack/browser-escalation-staging/*",
+        "arn:aws:cloudformation:ap-south-1:*:stack/route-optimizer-staging/*"
+      ]
+    },
+    {
+      "Sid": "SamArtifactsS3",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "Resource": [
+        "arn:aws:s3:::swena-sam-artifacts-staging-*",
+        "arn:aws:s3:::swena-sam-artifacts-staging-*/*"
+      ]
+    },
+    {
+      "Sid": "LambdaStagingFunctions",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:DeleteFunction",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:AddPermission",
+        "lambda:RemovePermission",
+        "lambda:CreateEventSourceMapping",
+        "lambda:UpdateEventSourceMapping",
+        "lambda:DeleteEventSourceMapping",
+        "lambda:GetEventSourceMapping",
+        "lambda:ListEventSourceMappings",
+        "lambda:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:lambda:ap-south-1:*:function:travel-api-staging",
+        "arn:aws:lambda:ap-south-1:*:function:orchestrator-*-staging",
+        "arn:aws:lambda:ap-south-1:*:function:evidence-collector-staging",
+        "arn:aws:lambda:ap-south-1:*:function:browser-escalation-staging",
+        "arn:aws:lambda:ap-south-1:*:function:route-optimizer-staging",
+        "arn:aws:lambda:ap-south-1:*:event-source-mapping:*"
+      ]
+    },
+    {
+      "Sid": "SqsStagingQueues",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:CreateQueue",
+        "sqs:DeleteQueue",
+        "sqs:GetQueueAttributes",
+        "sqs:SetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:TagQueue"
+      ],
+      "Resource": [
+        "arn:aws:sqs:ap-south-1:*:orchestrator-*-staging",
+        "arn:aws:sqs:ap-south-1:*:evidence-collector-*-staging",
+        "arn:aws:sqs:ap-south-1:*:browser-escalation-*-staging",
+        "arn:aws:sqs:ap-south-1:*:route-optimizer-*-staging"
+      ]
+    },
+    {
+      "Sid": "HttpApiAndEvents",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:GET",
+        "apigateway:POST",
+        "apigateway:PATCH",
+        "apigateway:DELETE",
+        "events:PutRule",
+        "events:DeleteRule",
+        "events:PutTargets",
+        "events:RemoveTargets",
+        "events:DescribeRule"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:ap-south-1::/apis*",
+        "arn:aws:events:ap-south-1:*:rule/orchestrator-*-staging*"
+      ]
+    },
+    {
+      "Sid": "ScopedPassRoleToNamedRuntimeRoles",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": [
+        "arn:aws:iam::*:role/travel-api-staging-*",
+        "arn:aws:iam::*:role/orchestrator-*-staging-*",
+        "arn:aws:iam::*:role/evidence-collector-staging-*",
+        "arn:aws:iam::*:role/browser-escalation-staging-*",
+        "arn:aws:iam::*:role/route-optimizer-staging-*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "lambda.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "ReadStagingSecretsAndParameters",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:GetSecretValue",
+        "ssm:GetParameter",
+        "ssm:GetParameters"
+      ],
+      "Resource": [
+        "arn:aws:secretsmanager:ap-south-1:*:secret:swena/staging/*",
+        "arn:aws:ssm:ap-south-1:*:parameter/swena/staging/*"
+      ]
+    }
+  ]
+}

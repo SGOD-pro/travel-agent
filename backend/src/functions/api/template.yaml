@@ -28,6 +28,17 @@ Parameters:
   ClientId:
     Type: String
     Default: swena_travel_agent_client
+  PrivateSubnetIds:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: Private database/egress subnet IDs for Lambda VpcConfig
+  LambdaSecurityGroupIds:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: Security group IDs allowing TCP 5432 to RDS and HTTPS 443 egress
+
+Conditions:
+  HasVpcConfig: !Not [!Equals [!Join ['', !Ref PrivateSubnetIds], '']]
 
 Resources:
   TravelApiHttpApi:
@@ -58,6 +69,11 @@ Resources:
       CodeUri: ../../../build/api
       MemorySize: 1024
       Timeout: 30
+      VpcConfig: !If
+        - HasVpcConfig
+        - SubnetIds: !Ref PrivateSubnetIds
+          SecurityGroupIds: !Ref LambdaSecurityGroupIds
+        - !Ref AWS::NoValue
       Environment:
         Variables:
           ENVIRONMENT: !Ref Environment

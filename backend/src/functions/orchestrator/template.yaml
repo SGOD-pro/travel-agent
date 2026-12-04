@@ -60,12 +60,28 @@ Parameters:
     Type: String
     Default: ''
     Description: Optional LAYA endpoint URL (empty disables LAYA)
+  PrivateSubnetIds:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: Private database/egress subnet IDs for Lambda VpcConfig
+  LambdaSecurityGroupIds:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: Security group IDs allowing TCP 5432 to RDS and HTTPS 443 egress
+
+Conditions:
+  HasVpcConfig: !Not [!Equals [!Join ['', !Ref PrivateSubnetIds], '']]
 
 Globals:
   Function:
     Runtime: python3.12
     Timeout: 60
     MemorySize: 512
+    VpcConfig: !If
+      - HasVpcConfig
+      - SubnetIds: !Ref PrivateSubnetIds
+        SecurityGroupIds: !Ref LambdaSecurityGroupIds
+      - !Ref AWS::NoValue
     Environment:
       Variables:
         ENVIRONMENT: !Ref Environment
@@ -141,7 +157,7 @@ Resources:
     Properties:
       FunctionName: !Sub 'orchestrator-graph-runner-${Environment}'
       Handler: functions.orchestrator.execution.consumer.lambda_handler
-      CodeUri: ../../
+      CodeUri: ../../../build/orchestrator
       Policies:
         - Statement:
             - Effect: Allow
@@ -166,7 +182,7 @@ Resources:
     Properties:
       FunctionName: !Sub 'orchestrator-completion-consumer-${Environment}'
       Handler: functions.orchestrator.execution.completion_consumer.lambda_handler
-      CodeUri: ../../
+      CodeUri: ../../../build/orchestrator
       Policies:
         - Statement:
             - Effect: Allow
@@ -191,7 +207,7 @@ Resources:
     Properties:
       FunctionName: !Sub 'orchestrator-worker-consumer-${Environment}'
       Handler: functions.orchestrator.execution.worker_consumer.lambda_handler
-      CodeUri: ../../
+      CodeUri: ../../../build/orchestrator
       Description: SQS consumer for TASK_DISPATCH messages claiming worker tasks
       Events:
         TaskDispatchBatch:
@@ -210,7 +226,7 @@ Resources:
     Properties:
       FunctionName: !Sub 'orchestrator-scheduled-relay-${Environment}'
       Handler: functions.orchestrator.execution.scheduled.relay_handler
-      CodeUri: ../../
+      CodeUri: ../../../build/orchestrator
       Policies:
         - Statement:
             - Effect: Allow
@@ -237,7 +253,7 @@ Resources:
     Properties:
       FunctionName: !Sub 'orchestrator-scheduled-recovery-${Environment}'
       Handler: functions.orchestrator.execution.scheduled.recovery_handler
-      CodeUri: ../../
+      CodeUri: ../../../build/orchestrator
       Description: Bounded scheduled task and execution lease recovery loop
       Timeout: 60
       Events:
@@ -252,7 +268,7 @@ Resources:
     Properties:
       FunctionName: !Sub 'orchestrator-scheduled-reconciliation-${Environment}'
       Handler: functions.orchestrator.execution.scheduled.reconciliation_handler
-      CodeUri: ../../
+      CodeUri: ../../../build/orchestrator
       Description: Bounded scheduled stalled completion receipt reconciliation loop
       Timeout: 60
       Events:
